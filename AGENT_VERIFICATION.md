@@ -17,6 +17,14 @@
 - 10 个公开资产清单、五平台 manifest 与 SHA 清单、三个安装器一致性校验通过；linux-x64 归档 SHA 和大小校验通过；linux-x64 来源证明通过。
 - 验证产物：`/tmp/lystar-release-1.5.0-lystar.3-kefwxm`。
 
+## 1.5.0-lystar.3 macOS 真机验收
+
+- 记录时间：2026-12-01T04:32Z。workflow `macos-smoke.yml` 运行 `46576310614` 在 `macos-15`（darwin-arm64）和 `macos-15-intel`（darwin-x64）两个原生 runner 全部成功。
+- 两个架构均从公开 Release 下载归档，校验 SHA-256 和 `install.sh` 资产，确认归档不含 `web/bin/{sudo,security,osascript,git-credential-lystar}` 与 `PrivilegedHelperTools`，且 `native/darwin/prebuilds/<platform>/darwin-platform.node`、`native/session-index/<platform>/lystar-session-index` 存在。
+- 安装后 `lc --version`、`lystar --version`、`lc --help` 均正常执行，`current/lc` 为对应架构的 Mach-O 可执行文件。
+- `lc web service install|status|restart|uninstall --non-interactive` 全程无 `sudo`：`status` 报告 `installed: true`、`running: true`、`manager: "launch-agent"`；plist 位于 `~/Library/LaunchAgents`，不含 `UserName`；`launchctl print gui/<uid>/com.lystar.web-gateway.<uid>` 成功；卸载后 plist 删除，`/Library/PrivilegedHelperTools`、`/etc/sudoers.d`、`web/bin/sudo` 均不存在。
+- 未验证范围：真实模型请求、TUI 交互渲染、GUI 手工操作和锁屏/休眠行为不在该工作流覆盖范围。
+
 ## 1.5.0-lystar.2 自动发布验证
 
 - 记录时间：2026-11-03T06:40:52.284Z。Annotated Tag `v1.5.0-lystar.2` 指向 `5182723251cefcd6355a9d380ea009b7372613a9`；Release workflow `41590974615` 的全部 job 成功，公开 Release 不是 draft/prerelease。
