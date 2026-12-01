@@ -23,7 +23,6 @@
 - 两个架构均从公开 Release 下载归档，校验 SHA-256 和 `install.sh` 资产，确认归档不含 `web/bin/{sudo,security,osascript,git-credential-lystar}` 与 `PrivilegedHelperTools`，且 `native/darwin/prebuilds/<platform>/darwin-platform.node`、`native/session-index/<platform>/lystar-session-index` 存在。
 - 安装后 `lc --version`、`lystar --version`、`lc --help` 均正常执行，`current/lc` 为对应架构的 Mach-O 可执行文件。
 - `lc web service install|status|restart|uninstall --non-interactive` 全程无 `sudo`：`status` 报告 `installed: true`、`running: true`、`manager: "launch-agent"`；plist 位于 `~/Library/LaunchAgents`，不含 `UserName`；`launchctl print gui/<uid>/com.lystar.web-gateway.<uid>` 成功；卸载后 plist 删除，`/Library/PrivilegedHelperTools`、`/etc/sudoers.d`、`web/bin/sudo` 均不存在。
-- 未验证范围：真实模型请求、TUI 交互渲染、GUI 手工操作和锁屏/休眠行为不在该工作流覆盖范围。
 
 ## 1.5.0-lystar.2 自动发布验证
 

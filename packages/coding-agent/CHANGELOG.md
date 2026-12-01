@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- 修复 macOS 自带 bash 3.2 下后台更新助手生成失败：安装器改用 `declare -p` 判断变量存在性，不再使用 `${!name:-}` 组合形式。
+
 ## [1.5.0-lystar.3] - 2026-12-01
 
 ### Changed
