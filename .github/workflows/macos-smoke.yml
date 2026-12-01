@@ -1,0 +1,120 @@
+name: Verify macOS release
+
+# 真机验证已发布的 macOS 归档：安装、版本、无管理员授权的 LaunchAgent 生命周期。
+# 该工作流不参与发布门禁，只提供 macOS 事实证据。
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: LYStar 版本，留空使用最新正式版
+        required: false
+        default: ""
+        type: string
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/macos-smoke.yml"
+      - "scripts/install.sh"
+      - "packages/web-runtime/src/service-manager.ts"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify:
+    name: Verify macOS install and LaunchAgent
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            platform: darwin-arm64
+          - runner: macos-15-intel
+            platform: darwin-x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPOSITORY: lystar-team/lystar-code
+    steps:
+      - name: Resolve target version
+        id: target
+        run: |
+          version="${{ inputs.version }}"
+          if [[ -z "$version" ]]; then
+            version="$(gh release view --repo "$REPOSITORY" --json tagName --jq '.tagName')"
+            version="${version#v}"
+          fi
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+          printf '目标版本：%s\n' "$version"
+
+      - name: Download release assets
+        run: |
+          version="${{ steps.target.outputs.version }}"
+          mkdir -p "$RUNNER_TEMP/release"
+          gh release download "v$version" --repo "$REPOSITORY" \
+            --pattern "lystar-agent-v$version-${{ matrix.platform }}.tar.gz" \
+            --pattern "SHA256SUMS" \
+            --pattern "install.sh" \
+            --dir "$RUNNER_TEMP/release"
+          ls -l "$RUNNER_TEMP/release"
+
+      - name: Verify archive before install
+        run: |
+          version="${{ steps.target.outputs.version }}"
+          archive="$RUNNER_TEMP/release/lystar-agent-v$version-${{ matrix.platform }}.tar.gz"
+          expected="$(awk -v file="$(basename "$archive")" '$2 == file || $2 == "*" file { print $1 }' "$RUNNER_TEMP/release/SHA256SUMS")"
+          actual="$(shasum -a 256 "$archive" | awk '{print $1}')"
+          test "$actual" = "$expected"
+          test -x "$RUNNER_TEMP/release/install.sh"
+          # 归档不得再携带 root 特权栈。
+          ! tar -tzf "$archive" | grep -E 'web/bin/(sudo|security|osascript|git-credential-lystar)$|PrivilegedHelperTools'
+          tar -tzf "$archive" | grep -Fq "lystar-agent/native/${{ matrix.platform }}/prebuilds/${{ matrix.platform }}/darwin-platform.node"
+          tar -tzf "$archive" | grep -Fq "lystar-agent/native/session-index/${{ matrix.platform }}/lystar-session-index"
+
+      - name: Install and run
+        run: |
+          version="${{ steps.target.outputs.version }}"
+          bash "$RUNNER_TEMP/release/install.sh" --version "$version" --mirror direct --no-path-update
+          test "$("$HOME/.local/bin/lc" --version)" = "$version"
+          test "$("$HOME/.local/bin/lystar" --version)" = "$version"
+          "$HOME/.local/bin/lc" --help >/dev/null
+          file "$HOME/.local/share/lystar-agent/current/lc"
+
+      - name: Verify LaunchAgent lifecycle without sudo
+        run: |
+          agent_dir="$HOME/.pi/agent"
+          mkdir -p "$agent_dir"
+          printf '{"version":1,"host":"0.0.0.0","port":1420,"runtimePort":1422,"password":"macos-smoke-password"}\n' \
+            > "$agent_dir/web-config.json"
+          lc="$HOME/.local/bin/lc"
+          "$lc" web service install --non-interactive
+          "$lc" web service status
+          plist="$HOME/Library/LaunchAgents/com.lystar.web-gateway.$(id -u).plist"
+          test -f "$plist"
+          grep -q "<key>Label</key>" "$plist"
+          ! grep -q "<key>UserName</key>" "$plist"
+          launchctl print "gui/$(id -u)/com.lystar.web-gateway.$(id -u)" >/dev/null
+          "$lc" web service restart --non-interactive
+          "$lc" web service uninstall --non-interactive
+          test ! -f "$plist"
+
+      - name: Assert no privileged artifacts remained
+        run: |
+          test ! -e "/Library/PrivilegedHelperTools/com.lystar.web-service-admin.$(id -u)"
+          test ! -e "/etc/sudoers.d/lystar-web-service-$(id -u)"
+          test ! -e "$HOME/.pi/agent/web/bin/sudo"
+
+      - name: Upload service logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-smoke-${{ matrix.platform }}
+          path: |
+            $HOME/.pi/agent/web/*.log
+            $HOME/.pi/agent/web/*.log.error
+          if-no-files-found: ignore
+          retention-days: 7
