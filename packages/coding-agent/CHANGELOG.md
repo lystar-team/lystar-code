@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- 澄清 1.5.0-lystar.4 的说明：本机与 macOS 3.2.57 均接受 `${!name:-}`，安装器改用 `declare -p` 只是去掉对间接展开默认值语义的依赖，不涉及 bash 版本兼容修复。
+
 ## [1.5.0-lystar.4] - 2026-12-01
 
 ### Fixed
