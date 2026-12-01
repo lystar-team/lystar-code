@@ -156,7 +156,8 @@ maybe_handoff_web_update() {
         printf 'export PATH=%q\n' "${PATH:-}"
         local name
         for name in USER LOGNAME SHELL XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS LYSTAR_GITHUB_MIRROR HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY http_proxy https_proxy all_proxy no_proxy; do
-            if [[ -n "${!name:-}" ]]; then printf 'export %s=%q\n' "$name" "${!name}"; fi
+            # 用 declare -p 判断存在性：macOS 自带 bash 3.2 不支持 ${!name:-} 这种组合形式。
+            if declare -p "$name" >/dev/null 2>&1; then printf 'export %s=%q\n' "$name" "${!name}"; fi
         done
         printf 'export PI_CODING_AGENT_DIR=%q\n' "$web_agent_dir"
         printf 'export LYSTAR_WEB_SERVICE_TARGET_VERSION=%q\n' "${LYSTAR_WEB_SERVICE_TARGET_VERSION:-}"
