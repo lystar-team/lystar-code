@@ -78,6 +78,18 @@ jobs:
           grep -Fxq "lystar-agent/native/darwin/prebuilds/${{ matrix.platform }}/darwin-platform.node" "$RUNNER_TEMP/archive-contents.txt"
           grep -Fxq "lystar-agent/native/session-index/${{ matrix.platform }}/lystar-session-index" "$RUNNER_TEMP/archive-contents.txt"
 
+      - name: Verify installer shell on system bash
+        run: |
+          bash --version | head -1
+          bash -n "$RUNNER_TEMP/release/install.sh"
+          # macOS 自带 bash 3.2 不接受 ${!name:-}；安装器改用 declare -p 判断存在性。
+          if bash -c 'set -u; name=LYSTAR_SMOKE_UNSET; echo "${!name:-}"' 2>/dev/null; then
+            echo "system bash accepts \${!name:-}; the declare -p guard is not required here"
+          else
+            echo "system bash rejects \${!name:-}; declare -p guard required"
+          fi
+          bash -c 'set -u; name=LYSTAR_SMOKE_UNSET; if declare -p "$name" >/dev/null 2>&1; then echo set; fi'
+
       - name: Install and run
         run: |
           version="${{ steps.target.outputs.version }}"
