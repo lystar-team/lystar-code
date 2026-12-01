@@ -31,9 +31,6 @@ import {
 	applyTheme,
 	browserNetworkOnline,
 	errorMessage,
-	gitCredentialAuthorizationMessage,
-	gitCredentialAuthorizationMessageFromProgress,
-	gitCredentialAuthorizationMessageFromSystemPermissions,
 	gitFileStatsKey,
 	initialState,
 	mergeProjectSessions,
@@ -65,9 +62,6 @@ const SESSION_CONTROL_RETRY_DELAY_MS = 15_000;
 export {
 	applySubagentProgress,
 	createSubagentConversationState,
-	gitCredentialAuthorizationMessage,
-	gitCredentialAuthorizationMessageFromProgress,
-	gitCredentialAuthorizationMessageFromSystemPermissions,
 	gitFileStatsKey,
 	mergeSessionSummaries,
 	mergeSubagentSnapshots,
@@ -809,15 +803,6 @@ export function useWorkbench() {
 		}
 	}, [updateState]);
 
-	const refreshGitCredentialAuthorization = useCallback(async () => {
-		try {
-			const message = gitCredentialAuthorizationMessageFromSystemPermissions(await webApi.systemPermissions());
-			if (message) updateState((current) => ({ ...current, gitCredentialAuthorizationMessage: message }));
-		} catch {
-			// 系统授权状态读取失败不阻断工作台启动；Git 操作仍会在执行前返回结构化错误。
-		}
-	}, [updateState]);
-
 	const initialize = useCallback((): Promise<void> => {
 		const existing = initializePromiseRef.current;
 		if (existing) return existing;
@@ -843,7 +828,6 @@ export function useWorkbench() {
 				console.info("Web 工作区同步完成", { elapsedMs: Date.now() - bootstrapStartedAt, time: new Date().toISOString() });
 				applyBootstrap(data);
 				connectStream();
-				void refreshGitCredentialAuthorization();
 				void refreshModelOptions().catch((error) => showToast(errorMessage(error), "error"));
 				const initialSelection = selectionRef.current;
 				const lastSession = readLastSession();
@@ -934,7 +918,6 @@ export function useWorkbench() {
 		applyBootstrap,
 		connectStream,
 		refreshBranding,
-		refreshGitCredentialAuthorization,
 		refreshModelOptions,
 		refreshProjectSessions,
 		scheduleReconnect,
@@ -1041,7 +1024,6 @@ export function useWorkbench() {
 		loadGitCommit,
 		closeGitCommit,
 		mutateGit,
-		closeGitCredentialAuthorization,
 		loadGitDiff,
 		closeGitDiff,
 	} = useWorkbenchGitActions({
@@ -1237,8 +1219,7 @@ export function useWorkbench() {
 			loadGitCommit,
 			closeGitCommit,
 			mutateGit,
-			closeGitCredentialAuthorization,
-			loadGitDiff,
+				loadGitDiff,
 			closeGitDiff,
 			loadProjectTree,
 			refreshProjectFiles,
@@ -1326,8 +1307,7 @@ export function useWorkbench() {
 			loadGitCommit,
 			closeGitCommit,
 			mutateGit,
-			closeGitCredentialAuthorization,
-			loadGitDiff,
+				loadGitDiff,
 			closeGitDiff,
 			loadProjectTree,
 			refreshProjectFiles,
@@ -1560,7 +1540,6 @@ export function useWorkbench() {
 		loadGitCommit,
 		closeGitCommit,
 		mutateGit,
-		closeGitCredentialAuthorization,
 		loadGitDiff,
 		closeGitDiff,
 		openInspector,

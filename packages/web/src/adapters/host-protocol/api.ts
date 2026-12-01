@@ -37,7 +37,6 @@ import type {
 	ProductUpdateStatusResponse,
 	SaveSecuritySettingsResponse,
 	SecuritySettingsResponse,
-	SystemPermissionsResponse,
 	SessionTreeResponse,
 	SubagentConfig,
 	SubagentConfigsResponse,
@@ -1118,19 +1117,6 @@ export class WebApi {
 		return this.request<SaveSecuritySettingsResponse>("/api/security-settings", {
 			method: "POST",
 			body: JSON.stringify(input),
-		});
-	}
-
-	async systemPermissions(): Promise<SystemPermissionsResponse> {
-		return this.request<SystemPermissionsResponse>("/api/system-permissions");
-	}
-
-	async requestSystemPermission(
-		permission: "keychain" | "accessibility" | "automation" | "screen-recording",
-	): Promise<SystemPermissionsResponse> {
-		return this.request<SystemPermissionsResponse>("/api/system-permissions", {
-			method: "POST",
-			body: JSON.stringify({ permission }),
 		});
 	}
 

@@ -1,11 +1,10 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	ensureWebService,
 	getWebServiceStatus,
 	installWebService,
-	removeWebService,
 	stopWebService,
 	type WebServiceSpec,
 } from "../src/service-manager.ts";
@@ -30,7 +29,7 @@ vi.mock("node:fs", () => ({
 		files.set(target, files.get(source)!);
 	},
 }));
-vi.mock("node:child_process", () => ({ spawnSync: vi.fn() }));
+vi.mock("node:child_process", () => ({ spawnSync: vi.fn(), spawn: vi.fn(() => ({ unref: vi.fn() })) }));
 const originalPlatform = process.platform;
 const success = (stdout = "") => ({ status: 0, stdout, stderr: "", pid: 1, output: [], signal: null });
 const failure = (stdout: string) => ({ ...success(stdout), status: 1 });
@@ -44,7 +43,6 @@ const spec: WebServiceSpec = {
 const runtimeSpec: WebServiceSpec = {
 	...spec,
 	kind: "runtime",
-	macosSession: "gui",
 	invocation: {
 		program: "/test/user space/bin/lc.cmd",
 		args: ["web-runtime", "serve"],
@@ -116,21 +114,21 @@ describe("platform service lifecycle", () => {
 		expect(files.get(getWebServiceStatus(runtimeSpec).servicePath!)).toContain("KillMode=mixed");
 	});
 
-	it("does not mark a loaded macOS daemon without a PID as running", () => {
+	it("does not mark a loaded macOS LaunchAgent without a PID as running", () => {
 		Object.defineProperty(process, "platform", { value: "darwin" });
 		const status = getWebServiceStatus(spec);
 		expect(status.running).toBe(false);
 		expect(status.persistent).toBe(true);
 	});
 
-	it("kickstarts an installed but exited macOS daemon instead of bootstrapping it again", () => {
+	it("kickstarts an installed but exited macOS LaunchAgent instead of bootstrapping it again", () => {
 		Object.defineProperty(process, "platform", { value: "darwin" });
 		const path = getWebServiceStatus(spec).servicePath!;
 		files.set(path, "plist");
 		ensureWebService(spec);
 		expect(spawnSync).toHaveBeenCalledWith(
-			"/usr/bin/sudo",
-			expect.arrayContaining(["-n", expect.stringContaining("web-service-admin"), "kickstart"]),
+			"/bin/launchctl",
+			expect.arrayContaining(["kickstart", expect.stringMatching(/^gui\/\d+\//u)]),
 			expect.anything(),
 		);
 		expect(vi.mocked(spawnSync).mock.calls.some(([, args]) => args?.includes("bootstrap"))).toBe(false);
@@ -156,74 +154,26 @@ describe("platform service lifecycle", () => {
 
 	it("installs the macOS Runtime as a user LaunchAgent", () => {
 		Object.defineProperty(process, "platform", { value: "darwin" });
-		installWebService(runtimeSpec);
-		const status = getWebServiceStatus(runtimeSpec);
-		expect(status.manager).toBe("launch-agent");
-		expect(status.servicePath).toContain("/Library/LaunchAgents/com.lystar.web-runtime");
-		const plist = files.get(status.servicePath!);
-		expect(plist).not.toContain("<key>UserName</key>");
-		expect(plist).not.toContain("<key>AbandonProcessGroup</key>");
-		expect(spawnSync).toHaveBeenCalledWith(
-			"/bin/launchctl",
-			expect.arrayContaining(["bootstrap", expect.stringMatching(/^gui\/\d+$/u), status.servicePath]),
-			expect.anything(),
-		);
-	});
-
-	it("creates log directories and obtains macOS authorization on the terminal", async () => {
-		Object.defineProperty(process, "platform", { value: "darwin" });
-		let helperInstalled = false;
-		vi.mocked(spawnSync).mockImplementation((command, args) => {
-			if (command === "/usr/bin/sudo" && args?.at(-1) === "status") {
-				return helperInstalled ? success() : failure("authorization missing");
-			}
-			if (command === "sudo" && args?.includes("/etc/sudoers.d/lystar-web-service-1000")) {
-				helperInstalled = true;
-			}
-			return success();
-		});
-		installWebService(spec, { interactiveAdmin: true });
-		expect(mkdirSync).toHaveBeenCalledWith("/test/user space/agent/web", expect.anything());
-		expect(spawnSync).toHaveBeenCalledWith("sudo", ["-v"], { stdio: "inherit" });
-		const plist = [...files.values()].find((value) => value.includes("<plist"));
-		expect(plist).toContain("<key>WorkingDirectory</key><string>/test/user space/agent</string>");
-		expect(plist).toContain("<key>AbandonProcessGroup</key><true/>");
-		expect(plist).toContain("/test/user space/agent/web/bin");
-		expect(files.get("/test/user space/agent/web/bin/sudo")).toContain("web-service-admin");
-		const osascriptWrapper = files.get("/test/user space/agent/web/bin/osascript");
-		const credentialWrapper = files.get("/test/user space/agent/web/bin/git-credential-lystar");
-		const securityWrapper = files.get("/test/user space/agent/web/bin/security");
-		const sshWrapper = files.get("/test/user space/agent/web/bin/ssh");
-		expect(osascriptWrapper).toContain("administrator");
-		expect(credentialWrapper).toContain("git-keychain-authorization.helper");
-		expect(credentialWrapper).toContain('"$helper" "$@"');
-		expect(securityWrapper).toContain("等待钥匙串授权超过 30 秒");
-		expect(sshWrapper).toContain("BatchMode=yes");
-		for (const wrapper of [osascriptWrapper, securityWrapper]) {
-			expect(wrapper).toContain("exec 3<&0");
-			expect(wrapper).toContain("<&3 &");
+		const serviceChild = process.env.LYSTAR_WEB_SERVICE_CHILD;
+		delete process.env.LYSTAR_WEB_SERVICE_CHILD;
+		try {
+			installWebService(runtimeSpec);
+			const status = getWebServiceStatus(runtimeSpec);
+			expect(status.manager).toBe("launch-agent");
+			expect(status.servicePath).toContain("/Library/LaunchAgents/com.lystar.web-runtime");
+			const plist = files.get(status.servicePath!);
+			expect(plist).not.toContain("<key>UserName</key>");
+			expect(plist).not.toContain("<key>AbandonProcessGroup</key>");
+			const restartScript = vi
+				.mocked(spawnSync)
+				.mock.calls.filter(([command]) => command === "/bin/sh")
+				.at(-1)?.[1]?.[1];
+			expect(restartScript).toContain("bootstrap 'gui/");
+			expect(restartScript).toContain(status.servicePath);
+		} finally {
+			if (serviceChild === undefined) delete process.env.LYSTAR_WEB_SERVICE_CHILD;
+			else process.env.LYSTAR_WEB_SERVICE_CHILD = serviceChild;
 		}
-		const helper = files.get("/test/user space/agent/web/services/web-service-admin-1000");
-		expect(helper).toContain('exec /usr/bin/sudo -n "$@"');
-		const { spawnSync: actualSpawnSync } =
-			await vi.importActual<typeof import("node:child_process")>("node:child_process");
-		expect(actualSpawnSync("/bin/bash", ["-n"], { input: helper, encoding: "utf8" }).status).toBe(0);
-		for (const wrapper of [osascriptWrapper, credentialWrapper, securityWrapper, sshWrapper]) {
-			expect(actualSpawnSync("/bin/bash", ["-n"], { input: wrapper, encoding: "utf8" }).status).toBe(0);
-		}
-	});
-
-	it("updates the macOS helper through the existing silent authorization", () => {
-		Object.defineProperty(process, "platform", { value: "darwin" });
-		installWebService(spec);
-		expect(spawnSync).toHaveBeenCalledWith(
-			"/usr/bin/sudo",
-			expect.arrayContaining(["-n", expect.stringContaining("web-service-admin"), "upgrade"]),
-			expect.anything(),
-		);
-		expect(vi.mocked(spawnSync).mock.calls.some(([command, args]) => command === "sudo" && args?.[0] === "-v")).toBe(
-			false,
-		);
 	});
 
 	it("waits for Windows STOPPED and keeps the current service host when the app service rolls back", () => {
@@ -265,33 +215,6 @@ describe("platform service lifecycle", () => {
 
 		expect(spawnSync).toHaveBeenCalledWith("taskkill", ["/PID", "4321", "/F"], expect.anything());
 		expect(killed).toBe(true);
-	});
-
-	it("removes a legacy macOS Runtime LaunchDaemon during LaunchAgent uninstall", () => {
-		Object.defineProperty(process, "platform", { value: "darwin" });
-		const legacyPath = `/Library/LaunchDaemons/com.lystar.web-runtime.${process.getuid?.() ?? 0}.plist`;
-		files.set(legacyPath, "legacy");
-		vi.mocked(spawnSync).mockImplementation((command, args) => {
-			if (command === "launchctl" && args?.[0] === "print" && String(args[1]).startsWith("gui/")) {
-				return failure("Could not find service");
-			}
-			return success();
-		});
-
-		removeWebService(runtimeSpec);
-
-		expect(spawnSync).toHaveBeenCalledWith(
-			"/usr/bin/sudo",
-			expect.arrayContaining(["-n", expect.stringContaining("web-service-admin"), "remove", legacyPath]),
-			expect.anything(),
-		);
-	});
-
-	it("does not require sudo to uninstall a macOS service that was never installed", () => {
-		Object.defineProperty(process, "platform", { value: "darwin" });
-		vi.mocked(spawnSync).mockReturnValue(failure("Could not find service"));
-		removeWebService(spec);
-		expect(vi.mocked(spawnSync).mock.calls.every(([command]) => command === "launchctl")).toBe(true);
 	});
 
 	it("quotes the complete elevated Windows argument string", () => {

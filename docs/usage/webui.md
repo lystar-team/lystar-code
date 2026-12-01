@@ -80,12 +80,7 @@ lc web --foreground
 | 重新对齐服务配置与运行状态 | `lc web service reconcile` |
 | 卸载服务 | `lc web service uninstall` |
 
-macOS 首次安装 Web 服务时，终端会引导完成管理员授权，以及钥匙串、辅助功能、自动化和屏幕录制等系统授权。检查状态或补做授权：
-
-```bash
-lc web permissions status
-lc web permissions setup
-```
+macOS 的 Web 服务是当前用户 LaunchAgent，安装、升级和重启都不需要管理员密码。锁屏和休眠期间继续运行，注销或重启后登录一次即可恢复。
 
 详见[安装说明](../getting-started/installation.md)与[更新说明](update-rollback-uninstall.md)。
 
@@ -130,6 +125,6 @@ lc web service status
 | 浏览器提示需要密码 | 输入首次执行 `lc web` 时设置的连接密码 |
 | 可以进入页面，但模型不可用 | 在“模型与认证”检查供应商和认证配置；订阅登录使用终端 `/login` |
 | 页面能打开，任务无法运行 | 查看 `lc web runtime status`，在“设置 → 诊断”查看连接状态 |
-| macOS 后台任务提示缺少系统权限 | 在本机终端运行 `lc web permissions setup` |
+| macOS 后台读不到“桌面/文稿/下载”里的项目 | 在“隐私与安全性 → 完全磁盘访问”里添加 `~/.local/share/lystar-agent/current/lc` |
 
 更多信息见[安装与启动故障排查](../troubleshooting/installation.md)、[网络问题](../troubleshooting/network.md)。

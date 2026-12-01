@@ -1,7 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
 import { killProcessTree, trackDetachedChildPid, untrackDetachedChildPid } from "@earendil-works/pi-coding-agent/core";
-import { macosGitCredentialError, webGitArguments } from "./git-environment.ts";
 
 // Gateway 等待 Runtime 响应 30 秒，预留进程退出与错误回传的时间。
 export const GIT_OPERATION_TIMEOUT_MS = 25_000;
@@ -53,7 +52,7 @@ function runGit(cwd: string, args: string[], write: boolean): Promise<string> {
 	if (!operation) return withGitOperation(() => runGit(cwd, args, write));
 	operation.signal.throwIfAborted();
 	const result = new Promise<string>((resolve, reject) => {
-		const child = spawn("git", webGitArguments(cwd, args), {
+		const child = spawn("git", ["-C", cwd, ...args], {
 			detached: process.platform !== "win32",
 			windowsHide: true,
 			stdio: ["ignore", "pipe", "pipe"],
@@ -115,9 +114,6 @@ function runGit(cwd: string, args: string[], write: boolean): Promise<string> {
 			} else if (write && args[0] === "pull" && output.includes("Not possible to fast-forward")) {
 				code = "git_fast_forward_required";
 				message = "当前分支与远端已分叉，不能快进拉取；请明确执行分支合并";
-			} else if (write) {
-				const credentialError = macosGitCredentialError(output);
-				if (credentialError) ({ code, message } = credentialError);
 			}
 			reject(Object.assign(new Error(message), { code, retryable: false }));
 		});

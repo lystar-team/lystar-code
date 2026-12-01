@@ -5,7 +5,6 @@ import {
 	Bot,
 	BrainCircuit,
 	CircleHelp,
-	KeyRound,
 	RefreshCw,
 	Search,
 	Settings2,
@@ -29,7 +28,6 @@ import { AppearanceSettings } from "./appearance";
 import { GlobalInstructionsSettings } from "./global-instructions";
 import { HarnessImportsSettings } from "./imports";
 import { ModelSettings } from "./model-settings";
-import { SystemPermissionsSettings } from "./permissions";
 import { SecuritySettings } from "./security";
 import { SkillsSettings } from "./skills";
 import { SubagentSettings } from "./subagents";
@@ -49,7 +47,6 @@ const DiagnosticsSettings = lazy(() =>
 export function SettingsDialog({ state, actions }: { state: WorkbenchState; actions: WorkbenchActions }) {
 	const [query, setQuery] = useState("");
 	const [isMobile, setIsMobile] = useState(false);
-	const [permissionsSupported, setPermissionsSupported] = useState(false);
 	const leaveGuard = useRef<AgentLeaveGuard>();
 	const onLeaveGuardChange = useCallback((guard: AgentLeaveGuard | undefined) => { leaveGuard.current = guard; }, []);
 	const requestLeave = (next: () => void) => { if (leaveGuard.current) leaveGuard.current(next); else next(); };
@@ -61,21 +58,6 @@ export function SettingsDialog({ state, actions }: { state: WorkbenchState; acti
 		media.addEventListener("change", update);
 		return () => media.removeEventListener("change", update);
 	}, []);
-	useEffect(() => {
-		if (!state.settingsOpen) return;
-		let active = true;
-		void webApi
-			.systemPermissions()
-			.then((result) => {
-				if (active) setPermissionsSupported(result.supported);
-			})
-			.catch(() => {
-				if (active) setPermissionsSupported(false);
-			});
-		return () => {
-			active = false;
-		};
-	}, [state.settingsOpen]);
 	const settingItems: Array<WorkbenchTabOption<SettingsTab> & { section: string }> = [
 		{ value: "appearance", label: "外观", icon: SunMoon, section: "个人" },
 		{ value: "instructions", label: "全局提示词", icon: BookOpen, section: "个人" },
@@ -85,9 +67,6 @@ export function SettingsDialog({ state, actions }: { state: WorkbenchState; acti
 		{ value: "imports", label: "迁移导入", icon: ArrowDownToLine, section: "工作区" },
 		{ value: "diagnostics", label: "诊断", icon: CircleHelp, section: "工作区" },
 		{ value: "system", label: "系统", icon: Settings2, section: "系统" },
-		...(permissionsSupported
-			? [{ value: "permissions" as const, label: "系统授权", icon: KeyRound, section: "系统" }]
-			: []),
 		{ value: "security", label: "安全与访问", icon: ShieldCheck, section: "系统" },
 		{ value: "about", label: "关于", icon: Sparkles, section: "其他" },
 	];
@@ -201,9 +180,7 @@ export function SettingsDialog({ state, actions }: { state: WorkbenchState; acti
 													? "配置个人和项目范围的智能体。"
 													: state.settingsTab === "imports"
 														? `把其他 Harness 的资源导入 ${state.branding.name}。`
-												: state.settingsTab === "permissions"
-											? "检查并完成 macOS Web 后台任务需要的系统授权。"
-										: state.settingsTab === "security"
+												: state.settingsTab === "security"
 													? "查看访问地址，设置 Web/Runtime 端口和密码。"
 													: state.settingsTab === "about"
 														? `查看 ${state.branding.name} 的版本信息。`
@@ -256,9 +233,6 @@ export function SettingsDialog({ state, actions }: { state: WorkbenchState; acti
 									>
 									<DiagnosticsSettings state={state} actions={actions} />
 								</Suspense>
-							</TabsContent>
-							<TabsContent className="m-0 w-full min-w-0 max-w-full" value="permissions">
-								<SystemPermissionsSettings />
 							</TabsContent>
 							<TabsContent className="m-0 w-full min-w-0 max-w-full" value="security">
 								<SecuritySettings state={state} actions={actions} />

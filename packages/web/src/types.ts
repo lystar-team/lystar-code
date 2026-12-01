@@ -491,20 +491,6 @@ export interface SettingsResponse {
 	settings: SettingSummary[];
 }
 
-export interface SystemPermissionStatus {
-	id: "administrator" | "keychain" | "accessibility" | "automation" | "screen-recording";
-	name: string;
-	state: "granted" | "required" | "unknown" | "unsupported";
-	message: string;
-	canRequest: boolean;
-}
-
-export interface SystemPermissionsResponse {
-	platform: string;
-	supported: boolean;
-	permissions: SystemPermissionStatus[];
-}
-
 export interface SecuritySettingsResponse {
 	host: string;
 	ipAddresses: string[];

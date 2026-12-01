@@ -302,7 +302,6 @@ export async function runWebGatewayCli(options: WebGatewayCliOptions = {}): Prom
 			},
 			runtimeInvocation: options.runtimeInvocation,
 			...(options.serviceVersion ? { serviceVersion: options.serviceVersion } : {}),
-			interactiveAdmin: Boolean(process.stdin.isTTY && process.stdout.isTTY),
 		});
 		printBackgroundStartup(config, status, options.frontendPort);
 		closeServiceEventLog();

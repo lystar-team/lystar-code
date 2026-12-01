@@ -36,12 +36,6 @@ import {
 	type WebGatewayConfig,
 } from "./config.ts";
 import { readGatewayPid } from "./instance-lock.ts";
-import {
-	getMacosPermissionsStatus,
-	type MacosPermissionsStatus,
-	removeMacosWebAdminAuthorization,
-	runMacosPermissionsSetup,
-} from "./macos-permissions.ts";
 import { requestServiceHealth } from "./service-health.ts";
 import { requiresServiceVersionReconcile, runServiceVersionTransaction } from "./service-version-transaction.ts";
 
@@ -74,7 +68,6 @@ export interface WebServiceLaunchOptions {
 	serviceVersion?: string;
 	previousServiceVersion?: string;
 	forceRuntimeRestart?: boolean;
-	interactiveAdmin?: boolean;
 }
 
 export interface WebServicesStatus {
@@ -107,16 +100,6 @@ export interface WebComponentActionOptions extends WebServiceLaunchOptions {
 
 export interface WebSessionStopOptions extends WebServiceLaunchOptions {
 	sessionId: string;
-}
-
-export async function runMacosPermissionsCommand(options: {
-	action: "status" | "setup";
-	agentDir: string;
-	onlyIfRequired?: boolean;
-}): Promise<MacosPermissionsStatus> {
-	return options.action === "setup"
-		? runMacosPermissionsSetup(options.agentDir, { forceKeychain: !options.onlyIfRequired })
-		: getMacosPermissionsStatus(options.agentDir);
 }
 
 function profileFor(configFileName: string | undefined): string {
@@ -207,7 +190,6 @@ function frontendSpec(config: WebGatewayConfig, options: WebServiceLaunchOptions
 		invocation,
 		environment: serviceEnvironment(config, options.configFileName, options.serviceVersion),
 		logPath: serviceLogPath(config.agentDir, "frontend", profile),
-		macosSession: "gui",
 	};
 }
 
@@ -361,12 +343,12 @@ async function waitForServiceStopped(spec: WebServiceSpec, timeoutMs = 10_000): 
 	throw new Error(`${spec.kind} 服务停止超时`);
 }
 
-async function stopFrontendService(spec: WebServiceSpec, options: WebServiceLaunchOptions): Promise<void> {
-	stopWebService(spec, false, { interactiveAdmin: options.interactiveAdmin ?? false });
+async function stopFrontendService(spec: WebServiceSpec): Promise<void> {
+	stopWebService(spec, false);
 	try {
 		await waitForServiceStopped(spec);
 	} catch {
-		stopWebService(spec, true, { interactiveAdmin: options.interactiveAdmin ?? false });
+		stopWebService(spec, true);
 		await waitForServiceStopped(spec);
 	}
 }
@@ -462,19 +444,17 @@ async function applyWebServices(
 	);
 	const profile = profileFor(options.configFileName);
 	if (reinstall) {
-		if (frontend && frontendStatus?.running) await stopFrontendService(frontend, options);
+		if (frontend && frontendStatus?.running) await stopFrontendService(frontend);
 		if (config.manageRuntime && !options.forceRuntimeRestart) await assertRuntimeIdle(previousConfig.runtimeEndpoint);
 		// 先停止接收新请求，避免旧 Gateway 在版本切换期间拉起旧 Runtime。
 		stopWebService(gatewaySpec(previousConfig, options), false, {
 			detachedPid: readGatewayPid(config.agentDir, profile),
-			interactiveAdmin: options.interactiveAdmin ?? false,
 		});
 		try {
 			await waitForGatewayExit(config.agentDir, profile);
 		} catch {
 			stopWebService(gateway, true, {
 				detachedPid: readGatewayPid(config.agentDir, profile),
-				interactiveAdmin: options.interactiveAdmin ?? false,
 			});
 			await waitForGatewayExit(config.agentDir, profile);
 		}
@@ -486,7 +466,6 @@ async function applyWebServices(
 				options.forceRuntimeRestart ?? false,
 				runtimeProfileFor(previousConfig),
 				runtimeInvocation,
-				options.interactiveAdmin ?? false,
 				config.agentDir,
 			);
 		}
@@ -496,7 +475,6 @@ async function applyWebServices(
 				true,
 				runtimeProfileFor(config),
 				runtimeInvocation,
-				options.interactiveAdmin ?? false,
 				config.agentDir,
 			);
 		}
@@ -506,12 +484,11 @@ async function applyWebServices(
 				false,
 				runtimeProfileFor(config),
 				runtimeInvocation,
-				options.interactiveAdmin ?? false,
 				config.agentDir,
 			);
 		}
 		if (reinstall || !runtimeStatus.installed) {
-			await installRuntimeService(config.runtimeEndpoint, options.interactiveAdmin ?? false, {
+			await installRuntimeService(config.runtimeEndpoint, {
 				profile: runtimeProfileFor(config),
 				invocation: runtimeInvocation,
 				agentDir: config.agentDir,
@@ -522,7 +499,6 @@ async function applyWebServices(
 				config.runtimeEndpoint,
 				runtimeProfileFor(config),
 				runtimeInvocation,
-				options.interactiveAdmin ?? false,
 				config.agentDir,
 			);
 		}
@@ -532,21 +508,20 @@ async function applyWebServices(
 	if (!gatewayStatus.installed && gatewayStatus.manager === "detached") {
 		stopWebService(gateway, false, {
 			detachedPid: readGatewayPid(config.agentDir, profile),
-			interactiveAdmin: options.interactiveAdmin ?? false,
 		});
 		await waitForGatewayExit(config.agentDir, profile);
 	}
 	if (reinstall || !gatewayStatus.installed) {
-		installWebService(gateway, { interactiveAdmin: options.interactiveAdmin ?? false });
+		installWebService(gateway);
 	} else {
-		ensureWebService(gateway, { interactiveAdmin: options.interactiveAdmin ?? false });
+		ensureWebService(gateway);
 	}
 	await waitForGatewayReady(config);
 	if (frontend) {
 		if (reinstall || !frontendStatus?.installed || !frontendStatus.running) {
-			installWebService(frontend, { interactiveAdmin: options.interactiveAdmin ?? false });
+			installWebService(frontend);
 		} else {
-			ensureWebService(frontend, { interactiveAdmin: options.interactiveAdmin ?? false });
+			ensureWebService(frontend);
 		}
 		if (options.frontendPort === undefined) throw new Error("Web 开发前端缺少监听端口");
 		await waitForFrontendReady(options.frontendPort);
@@ -627,7 +602,6 @@ async function runWebComponentActionInternal(
 		options,
 	);
 	const profile = profileFor(options.configFileName);
-	const interactiveAdmin = options.interactiveAdmin ?? false;
 	const runtimeInvocation = serviceInvocation(options.runtimeInvocation);
 
 	if (options.component === "runtime") {
@@ -650,40 +624,20 @@ async function runWebComponentActionInternal(
 				options.force ?? false,
 				runtimeProfile,
 				runtimeInvocation,
-				interactiveAdmin,
 				config.agentDir,
 			);
 		}
 		if (options.action === "restart") {
 			if (options.force) {
-				await stopRuntimeService(
-					config.runtimeEndpoint,
-					true,
-					runtimeProfile,
-					runtimeInvocation,
-					interactiveAdmin,
-					config.agentDir,
-				);
-				return ensureRuntimeService(
-					config.runtimeEndpoint,
-					runtimeProfile,
-					runtimeInvocation,
-					interactiveAdmin,
-					config.agentDir,
-				);
+				await stopRuntimeService(config.runtimeEndpoint, true, runtimeProfile, runtimeInvocation, config.agentDir);
+				return ensureRuntimeService(config.runtimeEndpoint, runtimeProfile, runtimeInvocation, config.agentDir);
 			}
 			return restartRuntimeService(config.runtimeEndpoint, runtimeProfile, runtimeInvocation, config.agentDir);
 		}
 		if (status.installed) {
-			return ensureRuntimeService(
-				config.runtimeEndpoint,
-				runtimeProfile,
-				runtimeInvocation,
-				interactiveAdmin,
-				config.agentDir,
-			);
+			return ensureRuntimeService(config.runtimeEndpoint, runtimeProfile, runtimeInvocation, config.agentDir);
 		}
-		return installRuntimeService(config.runtimeEndpoint, interactiveAdmin, {
+		return installRuntimeService(config.runtimeEndpoint, {
 			profile: runtimeProfile,
 			invocation: runtimeInvocation,
 			agentDir: config.agentDir,
@@ -708,7 +662,6 @@ async function runWebComponentActionInternal(
 		const stop = (force: boolean) =>
 			stopWebService(gateway, force, {
 				detachedPid: readGatewayPid(config.agentDir, profile),
-				interactiveAdmin,
 			});
 		stop(options.force ?? false);
 		try {
@@ -720,8 +673,8 @@ async function runWebComponentActionInternal(
 		}
 		if (options.action === "stop") return gatewayStatus();
 	}
-	if (status.installed) ensureWebService(gateway, { interactiveAdmin });
-	else installWebService(gateway, { interactiveAdmin });
+	if (status.installed) ensureWebService(gateway);
+	else installWebService(gateway);
 	await waitForGatewayReady(config);
 	return gatewayStatus();
 }
@@ -749,27 +702,23 @@ async function runWebServiceActionInternal(options: WebServiceActionOptions): Pr
 			if (frontend) {
 				stopWebService(frontend, true, {
 					detachedPid: status.frontend?.pid,
-					interactiveAdmin: options.interactiveAdmin ?? false,
 				});
-				removeWebService(frontend, { interactiveAdmin: options.interactiveAdmin ?? false });
+				removeWebService(frontend);
 			}
 			const gateway = gatewaySpec(base, options);
 			stopWebService(gateway, true, {
 				detachedPid: status.gateway.pid,
-				interactiveAdmin: options.interactiveAdmin ?? false,
 			});
-			removeWebService(gateway, { interactiveAdmin: options.interactiveAdmin ?? false });
+			removeWebService(gateway);
 			if (base.manageRuntime) {
 				const runtime = runtimeSpec(base, options);
 				stopWebService(runtime, true, {
 					detachedPid: status.runtime.pid,
-					interactiveAdmin: options.interactiveAdmin ?? false,
 				});
-				removeWebService(runtime, { interactiveAdmin: options.interactiveAdmin ?? false });
+				removeWebService(runtime);
 			}
 		}
 		rmSync(statePath(options.agentDir, options.configFileName), { force: true });
-		removeMacosWebAdminAuthorization(options.agentDir, options.interactiveAdmin ?? false);
 		return { ...status, enabled: false };
 	}
 	if (options.action === "status") return getWebServicesStatus(options);
@@ -778,7 +727,7 @@ async function runWebServiceActionInternal(options: WebServiceActionOptions): Pr
 		if (!configured) return getWebServicesStatus(options);
 		const config = activeRuntimeConfig(configured, options);
 		const frontend = frontendSpec(config, options);
-		if (frontend && getWebServiceStatus(frontend).running) await stopFrontendService(frontend, options);
+		if (frontend && getWebServiceStatus(frontend).running) await stopFrontendService(frontend);
 		const gateway = gatewaySpec(config, options);
 		const runtimeInvocation = serviceInvocation(options.runtimeInvocation);
 		if (config.manageRuntime) {
@@ -787,13 +736,11 @@ async function runWebServiceActionInternal(options: WebServiceActionOptions): Pr
 				false,
 				runtimeProfileFor(config),
 				runtimeInvocation,
-				options.interactiveAdmin ?? false,
 				config.agentDir,
 			);
 		}
 		stopWebService(gateway, false, {
 			detachedPid: readGatewayPid(config.agentDir, profileFor(options.configFileName)),
-			interactiveAdmin: options.interactiveAdmin ?? false,
 		});
 		const profile = profileFor(options.configFileName);
 		try {
@@ -801,7 +748,6 @@ async function runWebServiceActionInternal(options: WebServiceActionOptions): Pr
 		} catch {
 			stopWebService(gateway, true, {
 				detachedPid: readGatewayPid(config.agentDir, profile),
-				interactiveAdmin: options.interactiveAdmin ?? false,
 			});
 			await waitForGatewayExit(config.agentDir, profile);
 		}
@@ -814,7 +760,7 @@ async function runWebServiceActionInternal(options: WebServiceActionOptions): Pr
 		const config = activeRuntimeConfig(configured, options);
 		const frontend = frontendSpec(config, options);
 		if (frontend && getWebServiceStatus(frontend).running) {
-			stopWebService(frontend, true, { interactiveAdmin: options.interactiveAdmin ?? false });
+			stopWebService(frontend, true);
 			await waitForServiceStopped(frontend);
 		}
 		// 先关闭入口，再强制终止 Runtime 中的任务和会话，避免 Gateway 重新拉起旧 Runtime。
@@ -825,7 +771,6 @@ async function runWebServiceActionInternal(options: WebServiceActionOptions): Pr
 				true,
 				runtimeProfileFor(config),
 				serviceInvocation(options.runtimeInvocation),
-				options.interactiveAdmin ?? false,
 				config.agentDir,
 			);
 		}

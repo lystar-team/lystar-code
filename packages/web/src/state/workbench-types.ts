@@ -49,7 +49,6 @@ export type SettingsTab =
 	| "subagents"
 	| "imports"
 	| "diagnostics"
-	| "permissions"
 	| "security"
 	| "about";
 
@@ -173,7 +172,6 @@ export interface WorkbenchState {
 	gitCommitLoading: boolean;
 	gitDiffLoading: boolean;
 	gitOperation?: GitMutation["type"];
-	gitCredentialAuthorizationMessage?: string;
 	fileTree?: ProjectTreeResponse;
 	fileTreeRootPath?: string;
 	fileTreeCache: Record<string, ProjectTreeResponse>;

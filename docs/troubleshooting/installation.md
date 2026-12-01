@@ -76,8 +76,8 @@ Get-Command lc
 
 安装器完成应用版本切换后，才重写 Web Gateway 和 Web Runtime 服务。服务启动或健康检查失败时：
 
-- `current` 保持新应用版本，CLI 和其他功能不回退。
-- 服务编排器尝试恢复 `service-state.json` 记录的上一可用服务版本。
+- 安装器自动把 `current` 切回上一个版本，并恢复旧版本的 Web 服务。
+- 没有可回退版本时保留新应用版本，报告具体失败原因。
 - Runtime IPC 和 Gateway `/healthz` 均通过后，才提交新的服务版本。
 
 查看应用版本和服务版本：
@@ -91,6 +91,35 @@ lc web service status
 
 ```bash
 lc web service reconcile
+```
+
+## macOS 提示无法验证开发者或已损坏
+
+发行包尚未完成 Developer ID 签名和公证，浏览器下载会给归档打上 quarantine 标记。安装器在解压后会清除该标记并校验 SHA-256；仍然被拦截时，把项目目录加入白名单后重试：
+
+```bash
+xattr -dr com.apple.quarantine ~/.local/share/lystar-agent
+```
+
+已经用 `curl ... | bash` 安装时不会出现该提示。
+
+## macOS 后台读不到项目文件
+
+服务是当前用户 LaunchAgent，访问“桌面”“文稿”“下载”时受系统隐私保护限制。到系统设置 → 隐私与安全性 → 完全磁盘访问，添加：
+
+```text
+~/.local/share/lystar-agent/current/lc
+```
+
+把项目放在其他目录（例如 `~/Developer`）可以跳过这一步。
+
+## macOS 旧版系统级服务仍在运行
+
+早期版本把 Gateway 装成 root LaunchDaemon。`lc web service status` 会给出一次性清理命令；执行后不再需要管理员授权：
+
+```bash
+sudo /bin/launchctl bootout system/com.lystar.web-gateway.$(id -u)
+sudo /bin/rm -f /Library/LaunchDaemons/com.lystar.web-gateway.$(id -u).plist
 ```
 
 ## 无法回退

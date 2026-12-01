@@ -21,7 +21,7 @@ import {
 	runningAgentStepId,
 } from "./workbench-live-state.ts";
 import { isSessionTool, mergeImageGenerationSummary, mergeWebSearchToolSummary, sessionToolLabel } from "./tool-batching.ts";
-import { gitCredentialAuthorizationMessageFromProgress, sessionActivityFromProgress } from "./workbench-state.ts";
+import { sessionActivityFromProgress } from "./workbench-state.ts";
 import type { WorkbenchState } from "./workbench-types.ts";
 
 type StateRef = { current: WorkbenchState };
@@ -55,9 +55,7 @@ export function useWorkbenchProgressActions({
 }: WorkbenchProgressActionsContext) {
 	const applyProgressNow = useCallback(
 		(progress: SessionProgress) => {
-			const gitAuthorizationMessage = gitCredentialAuthorizationMessageFromProgress(progress);
 			updateState((current) => {
-				if (gitAuthorizationMessage) current = { ...current, gitCredentialAuthorizationMessage: gitAuthorizationMessage };
 				const activity = sessionActivityFromProgress(progress);
 				if (current.session && activity && current.session.activity !== activity) {
 					current = { ...current, session: { ...current.session, activity } };

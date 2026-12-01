@@ -6,7 +6,6 @@ import {
 	reconcileWebServicesAfterUpdate,
 	runWebCommand,
 	runWebControlCommand,
-	runWebPermissionsCommand,
 	runWebServiceCommand,
 	runWebSessionCommand,
 } from "../src/cli/web-command.ts";
@@ -158,7 +157,6 @@ describe("Web control commands", () => {
 				configFileName: undefined,
 				serviceVersion: "0.85.2-lystar.1",
 				previousServiceVersion: "0.85.1-lystar.1",
-				interactiveAdmin: false,
 			}),
 		);
 	});
@@ -317,83 +315,6 @@ describe("Web control commands", () => {
 
 		expect(runWebServiceAction).toHaveBeenCalledWith(expect.objectContaining({ forceRuntimeRestart: true }));
 		expect(warning).toHaveBeenCalledWith(expect.stringContaining("已恢复服务版本 0.85.1-lystar.1"));
-	});
-
-	it("runs the local permission setup after an interactive macOS service reconcile", async () => {
-		process.env.PI_CODING_AGENT_DIR = "/tmp/lystar-web-command-macos-reconcile";
-		const platform = process.platform;
-		const stdinIsTTY = process.stdin.isTTY;
-		const stdoutIsTTY = process.stdout.isTTY;
-		Object.defineProperty(process, "platform", { configurable: true, value: "darwin" });
-		Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: true });
-		Object.defineProperty(process.stdout, "isTTY", { configurable: true, value: true });
-		const runWebServiceAction = vi.fn(async () => ({ gateway: { running: true }, runtime: { running: true } }));
-		const runMacosPermissionsCommand = vi.fn(async () => ({ platform: "darwin", supported: true, permissions: [] }));
-		vi.spyOn(console, "log").mockImplementation(() => {});
-		try {
-			await runWebServiceCommand(["reconcile", "--upgrade"], {
-				gatewayModule: { runWebServiceAction },
-				permissionsGatewayModule: { runMacosPermissionsCommand },
-				gatewayInvocation: { command: "/usr/bin/node", args: ["gateway"], cwd: "/tmp" },
-				runtimeInvocation: { command: "/usr/bin/node", args: ["runtime"], cwd: "/tmp" },
-			});
-
-			expect(runMacosPermissionsCommand).toHaveBeenCalledWith({
-				action: "setup",
-				agentDir: "/tmp/lystar-web-command-macos-reconcile",
-				onlyIfRequired: true,
-			});
-		} finally {
-			Object.defineProperty(process, "platform", { configurable: true, value: platform });
-			Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: stdinIsTTY });
-			Object.defineProperty(process.stdout, "isTTY", { configurable: true, value: stdoutIsTTY });
-		}
-	});
-
-	it("does not fail a completed macOS service upgrade when the permission follow-up fails", async () => {
-		process.env.PI_CODING_AGENT_DIR = "/tmp/lystar-web-command-macos-permission-failure";
-		const platform = process.platform;
-		const stdinIsTTY = process.stdin.isTTY;
-		const stdoutIsTTY = process.stdout.isTTY;
-		Object.defineProperty(process, "platform", { configurable: true, value: "darwin" });
-		Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: true });
-		Object.defineProperty(process.stdout, "isTTY", { configurable: true, value: true });
-		const runWebServiceAction = vi.fn(async () => ({ gateway: { running: true }, runtime: { running: true } }));
-		const runMacosPermissionsCommand = vi.fn(async () => {
-			throw new Error("等待 macOS 登录钥匙串密码超过 30 秒");
-		});
-		const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
-		vi.spyOn(console, "log").mockImplementation(() => {});
-		try {
-			await expect(
-				runWebServiceCommand(["reconcile", "--upgrade"], {
-					gatewayModule: { runWebServiceAction },
-					permissionsGatewayModule: { runMacosPermissionsCommand },
-					gatewayInvocation: { command: "/usr/bin/node", args: ["gateway"], cwd: "/tmp" },
-					runtimeInvocation: { command: "/usr/bin/node", args: ["runtime"], cwd: "/tmp" },
-				}),
-			).resolves.toMatchObject({ gateway: { running: true }, runtime: { running: true } });
-			expect(warning).toHaveBeenCalledWith(expect.stringContaining("不影响当前版本继续运行"));
-		} finally {
-			Object.defineProperty(process, "platform", { configurable: true, value: platform });
-			Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: stdinIsTTY });
-			Object.defineProperty(process.stdout, "isTTY", { configurable: true, value: stdoutIsTTY });
-		}
-	});
-
-	it("dispatches macOS permission commands through the bundled Gateway module", async () => {
-		process.env.PI_CODING_AGENT_DIR = "/tmp/lystar-web-command-permissions-test";
-		const status = { platform: "darwin", supported: true, permissions: [] };
-		const runMacosPermissionsCommand = vi.fn(async () => status);
-		const output = vi.spyOn(console, "log").mockImplementation(() => {});
-
-		await runWebPermissionsCommand(["status"], { runMacosPermissionsCommand });
-
-		expect(runMacosPermissionsCommand).toHaveBeenCalledWith({
-			action: "status",
-			agentDir: "/tmp/lystar-web-command-permissions-test",
-		});
-		expect(output).toHaveBeenCalledWith(JSON.stringify(status, null, "\t"));
 	});
 
 	it("development command reports the independent Runtime port", async () => {

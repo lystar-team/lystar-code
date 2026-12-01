@@ -141,7 +141,7 @@ maybe_handoff_web_update() {
     esac
 
     local handoff_dir="$web_agent_dir/web/update-handoff"
-    local handoff_id="${$}-$(date +%s)"
+    local handoff_id="$$-$(date +%s)"
     local helper_path="$handoff_dir/update-$handoff_id.sh"
     local result_path="$handoff_dir/update-$handoff_id.result"
     local log_path="$handoff_dir/update-$handoff_id.log"
@@ -428,17 +428,6 @@ current_version="${current_target##*/}"
 if [[ -z "$current_version" ]]; then current_version='未安装'; fi
 print_info "当前版本：$current_version"
 
-if [[ "$(uname -s)" == "Darwin" ]] && web_usage_exists; then
-    print_info 'macOS Web 后台服务使用 LaunchDaemon，需要管理员授权。'
-    if [[ -t 0 && -t 1 ]]; then
-        sudo -v || die '管理员授权失败，未修改安装和 Web 服务。'
-    else
-        if ! /usr/bin/sudo -n "/Library/PrivilegedHelperTools/com.lystar.web-service-admin.$(id -u)" status 2>/dev/null; then
-            sudo -n true || die 'Web 服务需要管理员授权。请在本机终端运行 lc web service install，再重试更新。'
-        fi
-    fi
-fi
-
 if [[ "$ACTION" == "uninstall" ]]; then
     print_step 1 1 '删除 LYStar Code 安装文件'
     print_info "将删除安装目录：$INSTALL_ROOT"
@@ -502,6 +491,10 @@ case "$(uname -m)" in
     x86_64|amd64) arch="x64" ;;
     *) die "当前架构暂不支持：$(uname -m)" ;;
 esac
+# Apple Silicon 上 Rosetta 终端会报告 x86_64，按真实硬件选择原生包。
+if [[ "$os" == "darwin" && "$arch" == "x64" && "$(/usr/sbin/sysctl -n sysctl.proc_translated 2>/dev/null || true)" == "1" ]]; then
+    arch="arm64"
+fi
 
 print_step 1 6 '检查系统和获取版本信息'
 print_info "目标平台：$os-$arch"
@@ -550,6 +543,10 @@ print_success '发行包完整性校验通过。'
 print_step 3 6 '解压并检查发行包'
 print_info '正在解压发行包……'
 tar -xzf "$tmp/$asset" -C "$tmp"
+# 浏览器下载的压缩包会携带 quarantine，解压后去掉，避免系统拦截已校验的发行包。
+if command -v xattr >/dev/null 2>&1; then
+    xattr -dr com.apple.quarantine "$tmp/lystar-agent" 2>/dev/null || true
+fi
 [[ -x "$tmp/lystar-agent/lc" ]] || die '发行包缺少 lc。'
 [[ -x "$tmp/lystar-agent/lystar" ]] || die '发行包缺少 lystar。'
 CandidateVersion="$("$tmp/lystar-agent/lc" --version)"
@@ -592,13 +589,14 @@ print_success "安装结果检查通过：lc 和 lystar 均为 ${VERSION}。"
 print_info "安装位置：$target"
 previous_service_version="${current_target##*/}"
 if ! reconcile_web_services "$VERSION" "$previous_service_version"; then
-    die_after_activation "LYStar Code $VERSION 已安装，但 Web 服务切换失败。请运行 lc web service status 查看结果。" "$VERSION"
-fi
-if [[ "$os" == "darwin" ]] && web_usage_exists && [[ -t 0 && -t 1 ]]; then
-    print_info '正在检查 macOS Web 系统授权……'
-    if ! "$BIN_DIR/lc" web permissions setup --if-required; then
-        print_warning 'macOS 系统授权没有全部完成。可在本机终端运行 lc web permissions setup 后继续。'
+    if [[ -n "$current_target" && "$current_target" != "versions/$VERSION" ]]; then
+        print_warning 'Web 服务切换失败，正在回退到上一个版本……'
+        replace_symlink "$current_target" "$INSTALL_ROOT/current"
+        activated_version="${current_target##*/}"
+        reconcile_web_services "${current_target##*/}" "$VERSION" || print_warning '旧版本 Web 服务未能自动恢复，请运行 lc web service status 查看结果。'
+        die_after_activation "升级到 $VERSION 失败，已回退到 ${current_target##*/}。" "${current_target##*/}"
     fi
+    die_after_activation "LYStar Code $VERSION 已安装，但 Web 服务启动失败。请运行 lc web service status 查看结果。" "$VERSION"
 fi
 print_info '新开的终端可直接运行：lc、lystar。'
 print_info '首次使用：进入项目目录后执行 /login。'

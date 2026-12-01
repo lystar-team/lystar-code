@@ -133,7 +133,6 @@ export function createRuntimeServiceSpec(endpoint: string, options: RuntimeServi
 		: { ...base, args: [...base.args, "serve", "--endpoint", endpoint], cwd: agentDir };
 	return {
 		kind: "runtime",
-		macosSession: "gui",
 		...(options.profile ? { profile: options.profile } : {}),
 		agentDir,
 		invocation,
@@ -187,20 +186,12 @@ function runtimeSpecOptions(options: RuntimeServiceOptions | undefined): Runtime
 
 export async function installRuntimeService(
 	endpoint: string,
-	interactiveAdmin = false,
 	options?: RuntimeServiceOptions,
 ): Promise<RuntimeServiceStatus> {
 	const spec = createRuntimeServiceSpec(endpoint, runtimeSpecOptions(options));
 	// 重装同样经过忙碌检查，不能由系统服务重启绕过运行任务保护。
-	await stopRuntimeService(
-		endpoint,
-		false,
-		options?.profile,
-		options?.invocation,
-		interactiveAdmin,
-		options?.agentDir,
-	);
-	installWebService(spec, { interactiveAdmin });
+	await stopRuntimeService(endpoint, false, options?.profile, options?.invocation, options?.agentDir);
+	installWebService(spec);
 	await waitUntilResponsive(endpoint);
 	return getRuntimeServiceStatus(endpoint, options?.profile, options?.invocation, options?.agentDir);
 }
@@ -209,7 +200,6 @@ export async function ensureRuntimeService(
 	endpoint: string,
 	profile?: string,
 	invocation?: WebServiceInvocation,
-	interactiveAdmin = false,
 	agentDir?: string,
 ): Promise<RuntimeServiceStatus> {
 	const status = await getRuntimeServiceStatus(endpoint, profile, invocation, agentDir);
@@ -236,7 +226,7 @@ export async function ensureRuntimeService(
 		...(invocation ? { invocation } : {}),
 		...(agentDir ? { agentDir } : {}),
 	});
-	ensureWebService(spec, { interactiveAdmin });
+	ensureWebService(spec);
 	await waitUntilResponsive(endpoint);
 	return getRuntimeServiceStatus(endpoint, profile, invocation, agentDir);
 }
@@ -411,13 +401,13 @@ export async function restartRuntimeService(
 ): Promise<RuntimeServiceStatus> {
 	const status = await getRuntimeServiceStatus(endpoint, profile, invocation, agentDir);
 	if (!status.installed) {
-		return installRuntimeService(endpoint, false, {
+		return installRuntimeService(endpoint, {
 			...(profile ? { profile } : {}),
 			...(invocation ? { invocation } : {}),
 			agentDir,
 		});
 	}
-	if ((status.manager === "launch-daemon" || status.manager === "launch-agent") && status.pid && status.responsive) {
+	if (status.manager === "launch-agent" && status.pid && status.responsive) {
 		await assertRuntimeIdle(endpoint);
 		// 同用户的 Runtime 接收重启信号，由 launchd 拉起，无需后台 sudo 授权。
 		process.kill(status.pid, "SIGUSR2");
@@ -431,8 +421,8 @@ export async function restartRuntimeService(
 		}
 		throw new Error("Web Runtime 重启超时，请运行 lc web service status 查看服务状态");
 	}
-	await stopRuntimeService(endpoint, !status.responsive, profile, invocation, false, agentDir);
-	return ensureRuntimeService(endpoint, profile, invocation, false, agentDir);
+	await stopRuntimeService(endpoint, !status.responsive, profile, invocation, agentDir);
+	return ensureRuntimeService(endpoint, profile, invocation, agentDir);
 }
 
 export async function stopRuntimeService(
@@ -440,7 +430,6 @@ export async function stopRuntimeService(
 	force: boolean,
 	profile?: string,
 	invocation?: WebServiceInvocation,
-	interactiveAdmin = false,
 	agentDir?: string,
 ): Promise<RuntimeServiceStatus> {
 	const status = await getRuntimeServiceStatus(endpoint, profile, invocation, agentDir);
@@ -461,7 +450,7 @@ export async function stopRuntimeService(
 		...(invocation ? { invocation } : {}),
 		...(agentDir ? { agentDir } : {}),
 	});
-	stopWebService(spec, force, { detachedPid: status.pid, interactiveAdmin });
+	stopWebService(spec, force, { detachedPid: status.pid });
 	await waitUntilUnreachable(endpoint);
 	return getRuntimeServiceStatus(endpoint, profile, invocation, agentDir);
 }
@@ -480,7 +469,6 @@ export function removeRuntimeService(
 	endpoint = defaultRuntimeEndpoint(getRuntimeAgentDir()),
 	profile?: string,
 	invocation?: WebServiceInvocation,
-	interactiveAdmin = false,
 	agentDir?: string,
 ): void {
 	removeWebService(
@@ -489,7 +477,6 @@ export function removeRuntimeService(
 			...(invocation ? { invocation } : {}),
 			...(agentDir ? { agentDir } : {}),
 		}),
-		{ interactiveAdmin },
 	);
 }
 

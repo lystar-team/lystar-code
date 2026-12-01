@@ -175,7 +175,6 @@ describe("Runtime update and restart safety", () => {
 			agentDir: "/test/agent",
 		});
 		expect(spec.environment?.PI_WEB_SERVICE_PROFILE).toBe("development");
-		expect(spec.macosSession).toBe("gui");
 	});
 	it("checks idle state before stopping and reinstalling", async () => {
 		await installRuntimeService("/test/runtime.sock");
@@ -240,7 +239,7 @@ describe("Runtime update and restart safety", () => {
 	});
 
 	it("does not signal a busy macOS Runtime", async () => {
-		state.manager = "launch-daemon";
+		state.manager = "launch-agent";
 		state.operations = [{ status: "running", operationId: "active" }];
 		await expect(restartRuntimeService("/test/runtime.sock")).rejects.toMatchObject({ code: "host_busy" });
 		expect(process.kill).not.toHaveBeenCalledWith(expect.anything(), "SIGUSR2");

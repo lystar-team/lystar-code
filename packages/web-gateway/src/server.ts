@@ -91,11 +91,6 @@ import {
 	hostUptimeSeconds,
 	readCpuSnapshot,
 } from "./host-diagnostics.ts";
-import {
-	getMacosGitKeychainRequirement,
-	getMacosPermissionsStatus,
-	requestMacosPermission,
-} from "./macos-permissions.ts";
 import { ModelProviderVisibilityRegistry } from "./model-provider-visibility-registry.ts";
 import { ProductUpdateController } from "./product-update.ts";
 import {
@@ -2513,34 +2508,6 @@ export class WebGatewayServer {
 			await this.handleGatewaySecuritySettings(request, response);
 			return;
 		}
-		if (parts.length === 2 && parts[1] === "system-permissions") {
-			if (request.method === "GET") {
-				sendJson(response, 200, getMacosPermissionsStatus(this.config.agentDir));
-				return;
-			}
-			if (request.method === "POST") {
-				const body = await parseJsonBody(request);
-				const permission = stringValue(body.permission);
-				if (
-					permission !== "keychain" &&
-					permission !== "accessibility" &&
-					permission !== "automation" &&
-					permission !== "screen-recording"
-				) {
-					throw new HttpError(400, "system_permission_invalid", "不支持的系统授权项目");
-				}
-				if (permission === "keychain") {
-					throw new HttpError(
-						409,
-						"system_permission_requires_terminal",
-						"Git 钥匙串授权只能在运行 LYStar Code Web 的 Mac 本机终端完成。请执行 lc web permissions setup。",
-					);
-				}
-				sendJson(response, 200, requestMacosPermission(permission, this.config.agentDir));
-				return;
-			}
-			throw new HttpError(405, "method_not_allowed", "系统授权接口只支持 GET 或 POST");
-		}
 		if (parts[1] === "product-update") {
 			await this.handleProductUpdate(request, response, context, parts);
 			return;
@@ -2850,14 +2817,7 @@ export class WebGatewayServer {
 					this.config.agentDir,
 				);
 				if (!currentStatus.installed) {
-					await stopRuntimeService(
-						this.config.runtimeEndpoint,
-						false,
-						profile,
-						undefined,
-						false,
-						this.config.agentDir,
-					);
+					await stopRuntimeService(this.config.runtimeEndpoint, false, profile, undefined, this.config.agentDir);
 				}
 				const status = currentStatus.installed
 					? await restartRuntimeService(this.config.runtimeEndpoint, profile, undefined, this.config.agentDir)
@@ -3757,17 +3717,8 @@ export class WebGatewayServer {
 		if (parts.length === 5 && parts[3] === "git" && parts[4] === "mutate" && request.method === "POST") {
 			const body = await parseJsonBody(request);
 			const repositoryPath = stringValue(body.repositoryPath);
-			const repositoryDirectory = this.projectPath(project, repositoryPath);
 			if (!isGitMutation(body.mutation)) {
 				throw new HttpError(400, "git_mutation_invalid", "Git 操作参数无效");
-			}
-			if (["fetch", "pull", "push"].includes(body.mutation.type)) {
-				const requirement = getMacosGitKeychainRequirement(repositoryDirectory, this.config.agentDir);
-				if (requirement.required) {
-					throw new HttpError(409, "git_credentials_required", requirement.message ?? "Git 钥匙串需要本机授权", {
-						hosts: requirement.hosts,
-					});
-				}
 			}
 			sendJson(
 				response,

@@ -27,18 +27,6 @@ const MAX_TIMEOUT_MS = 2_147_483_647;
 /** Output limit of `structuredContent.output`, which programmatic callers such as codemode scripts receive. */
 const STRUCTURED_OUTPUT_MAX_BYTES = 1024 * 1024;
 const MAX_TIMEOUT_SECONDS = MAX_TIMEOUT_MS / 1000;
-const MACOS_GIT_KEYCHAIN_AUTHORIZATION_MARKER = "LYSTAR_GIT_KEYCHAIN_AUTHORIZATION_REQUIRED";
-
-export function macosWebGitCredentialFailure(output: string, env: NodeJS.ProcessEnv): string | undefined {
-	if (process.platform !== "darwin" || env.LYSTAR_WEB_SERVICE_CHILD !== "1") return undefined;
-	const helperFailure = new RegExp(
-		`${MACOS_GIT_KEYCHAIN_AUTHORIZATION_MARKER}|terminal prompts disabled|could not read (?:Username|Password)|credential-osxkeychain`,
-		"iu",
-	).test(output);
-	const httpsAuthenticationFailure = /fatal:\s+Authentication failed for ['"]https:\/\//iu.test(output);
-	if (!helperFailure && !httpsAuthenticationFailure) return undefined;
-	return `${MACOS_GIT_KEYCHAIN_AUTHORIZATION_MARKER}: Git 需要访问这台 Mac 的登录钥匙串，本次后台命令已停止。请在运行 LYStar Code Web 的 Mac 本机终端执行 lc web permissions setup，完成后回到 Web 重试。`;
-}
 
 function resolveTimeoutMs(timeout: number | undefined): number | undefined {
 	if (timeout === undefined) return undefined;
@@ -128,26 +116,17 @@ export function createLocalShellOperations(
 			}
 
 			const commandEnvironment = getShellEnv(env);
-			const webCommandBin = commandEnvironment.LYSTAR_WEB_COMMAND_BIN?.trim();
-			const effectiveCommand =
-				process.platform === "darwin" && commandEnvironment.LYSTAR_WEB_SERVICE_CHILD === "1" && webCommandBin
-					? `export PATH='${webCommandBin.replaceAll("'", `'\\''`)}':"$PATH"\n${command}`
-					: command;
 			const commandFromStdin = shellConfig.commandTransport === "stdin";
-			const child = spawn(
-				shellConfig.shell,
-				commandFromStdin ? shellConfig.args : [...shellConfig.args, effectiveCommand],
-				{
-					cwd,
-					detached: process.platform !== "win32",
-					env: commandEnvironment,
-					stdio: [commandFromStdin ? "pipe" : "ignore", "pipe", "pipe"],
-					windowsHide: true,
-				},
-			);
+			const child = spawn(shellConfig.shell, commandFromStdin ? shellConfig.args : [...shellConfig.args, command], {
+				cwd,
+				detached: process.platform !== "win32",
+				env: commandEnvironment,
+				stdio: [commandFromStdin ? "pipe" : "ignore", "pipe", "pipe"],
+				windowsHide: true,
+			});
 			if (commandFromStdin) {
 				child.stdin?.on("error", () => {});
-				child.stdin?.end(effectiveCommand);
+				child.stdin?.end(command);
 			}
 			if (child.pid) trackDetachedChildPid(child.pid);
 			let timedOut = false;
@@ -514,9 +493,8 @@ export function createShellToolDefinition(
 				};
 				if (exitCode !== 0) {
 					const failure = appendStatus(outputText, `Command exited with code ${exitCode}`);
-					const message = macosWebGitCredentialFailure(failure, spawnContext.env) ?? failure;
 					return {
-						content: [{ type: "text", text: message }],
+						content: [{ type: "text", text: failure }],
 						details,
 						structuredContent,
 						isError: true,

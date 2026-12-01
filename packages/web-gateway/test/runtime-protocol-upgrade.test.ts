@@ -291,7 +291,7 @@ describe("Web Gateway Runtime 协议升级", () => {
 			assert.equal(legacy.exitCode, null);
 			assert.equal(legacy.signalCode, null);
 		} finally {
-			await stopRuntimeService(endpoint, true, config.serviceProfile, undefined, false, agentDir);
+			await stopRuntimeService(endpoint, true, config.serviceProfile, undefined, agentDir);
 			await waitUntilUnreachable(endpoint);
 		}
 	});
@@ -341,7 +341,7 @@ describe("Web Gateway Runtime 协议升级", () => {
 			children.delete(legacy);
 		} finally {
 			await connected.client.close();
-			await stopRuntimeService(endpoint, true, config.serviceProfile, undefined, false, agentDir);
+			await stopRuntimeService(endpoint, true, config.serviceProfile, undefined, agentDir);
 			await waitUntilUnreachable(endpoint);
 		}
 	});

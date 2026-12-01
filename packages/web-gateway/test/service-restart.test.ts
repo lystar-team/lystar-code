@@ -110,7 +110,7 @@ describe("Web service restart", () => {
 			action: "restart",
 		});
 
-		expect(webRuntime.installRuntimeService).toHaveBeenCalledWith("tcp://127.0.0.1:2423", false, {
+		expect(webRuntime.installRuntimeService).toHaveBeenCalledWith("tcp://127.0.0.1:2423", {
 			profile: "development",
 			invocation: {
 				program: options.runtimeInvocation.command,
@@ -126,7 +126,6 @@ describe("Web service restart", () => {
 				profile: "development",
 				invocation: expect.objectContaining({ program: options.gatewayInvocation.command }),
 			}),
-			{ interactiveAdmin: false },
 		);
 		expect(webRuntime.installWebService).toHaveBeenCalledWith(
 			expect.objectContaining({
@@ -138,7 +137,6 @@ describe("Web service restart", () => {
 					cwd: frontendInvocation.cwd,
 				},
 			}),
-			{ interactiveAdmin: false },
 		);
 		expect(webRuntime.ensureRuntimeService).not.toHaveBeenCalled();
 		expect(webRuntime.ensureWebService).not.toHaveBeenCalled();
@@ -203,7 +201,6 @@ describe("Web service restart", () => {
 				true,
 				configFileName ? "development" : undefined,
 				expect.anything(),
-				false,
 				options.agentDir,
 			);
 			expect(vi.mocked(webRuntime.stopWebService).mock.invocationCallOrder[0]).toBeLessThan(
@@ -234,7 +231,6 @@ describe("Web service restart", () => {
 			true,
 			undefined,
 			expect.anything(),
-			false,
 			options.agentDir,
 		);
 		expect(status).toMatchObject({

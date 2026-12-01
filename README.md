@@ -75,7 +75,7 @@ lc web
 阅读这个项目，告诉我如何启动、主要代码在哪里。先不要修改文件。
 ```
 
-`lc web` 默认在后台运行，后续可直接打开浏览器访问。macOS 首次安装 Web 服务时会引导完成系统授权，详见[安装说明](docs/getting-started/installation.md)。
+`lc web` 默认在后台运行，后续可直接打开浏览器访问。macOS 后台服务以当前用户身份运行，安装和更新都不需要管理员密码，详见[安装说明](docs/getting-started/installation.md)。
 
 ### 手机也能连接
 
@@ -99,7 +99,6 @@ lc web
 | 启动 / 停止 / 重启 Web 服务 | `lc web service start` / `lc web service stop` / `lc web service restart` |
 | 修复 Web 服务配置与运行状态 | `lc web service reconcile` |
 | 卸载 Web 后台服务 | `lc web service uninstall` |
-| 查看 macOS 系统授权 / 重新授权 | `lc web permissions status` / `lc web permissions setup` |
 | 启动终端界面 | `lc` |
 | 在终端继续最近会话 / 选择历史会话 | `lc -c` / `lc -r` |
 | 更新应用 / 回退上一版本 | `lc update` / `lc update --rollback` |

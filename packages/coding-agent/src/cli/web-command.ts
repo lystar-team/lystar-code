@@ -60,12 +60,6 @@ export interface WebGatewayModule {
 		serviceVersion?: string;
 		previousServiceVersion?: string;
 		forceRuntimeRestart?: boolean;
-		interactiveAdmin?: boolean;
-	}): Promise<unknown>;
-	runMacosPermissionsCommand(options: {
-		action: "status" | "setup";
-		agentDir: string;
-		onlyIfRequired?: boolean;
 	}): Promise<unknown>;
 	runWebGatewayCli(options: {
 		defaultPort: number;
@@ -204,7 +198,6 @@ async function runWebComponentCommand(
 		gatewayInvocation,
 		runtimeInvocation,
 		...(serviceVersion ? { serviceVersion } : {}),
-		interactiveAdmin: Boolean(process.stdin.isTTY && process.stdout.isTTY),
 	});
 	if (action === "status") {
 		console.log(JSON.stringify(result, null, "\t"));
@@ -216,7 +209,6 @@ async function runWebComponentCommand(
 
 interface WebServiceCommandOptions {
 	gatewayModule?: Pick<WebGatewayModule, "runWebServiceAction">;
-	permissionsGatewayModule?: Pick<WebGatewayModule, "runMacosPermissionsCommand">;
 	frontendInvocation?: RuntimeInvocation;
 	frontendPort?: number;
 	gatewayInvocation?: RuntimeInvocation;
@@ -226,19 +218,6 @@ interface WebServiceCommandOptions {
 }
 
 type WebServiceCommandDependencies = Omit<WebServiceCommandOptions, "serviceVersion" | "previousServiceVersion">;
-
-async function runPostServiceMacosPermissions(
-	gatewayModule?: Pick<WebGatewayModule, "runMacosPermissionsCommand">,
-): Promise<void> {
-	try {
-		await runWebPermissionsCommand(["setup", "--if-required"], gatewayModule);
-	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-		console.warn(
-			`Web 服务已经完成安装或升级；macOS 系统授权没有完成，不影响当前版本继续运行。请回到 Mac 本机后执行 lc web permissions setup。原因：${message}`,
-		);
-	}
-}
 
 export async function runWebSessionCommand(
 	args: readonly string[],
@@ -269,7 +248,6 @@ export async function runWebServiceCommand(
 	const settings = webCommandSettings();
 	const action = args[0] as WebServiceAction | undefined;
 	const flags = new Set(args.slice(1));
-	const interactive = !flags.has("--non-interactive") && Boolean(process.stdin.isTTY && process.stdout.isTTY);
 	if (!action || !["install", "start", "stop", "restart", "reconcile", "status", "uninstall"].includes(action)) {
 		throw new Error(
 			`用法：${settings.commandName} web service <install|start|stop|restart|reconcile|status|uninstall>`,
@@ -308,7 +286,6 @@ export async function runWebServiceCommand(
 		...(serviceVersion ? { serviceVersion } : {}),
 		...(previousServiceVersion ? { previousServiceVersion } : {}),
 		...(flags.has("--upgrade") ? { forceRuntimeRestart: true } : {}),
-		interactiveAdmin: interactive,
 	});
 	if (action === "status") {
 		console.log(JSON.stringify(result, null, "\t"));
@@ -338,9 +315,6 @@ export async function runWebServiceCommand(
 				? "开发 Web 前端、Gateway 和 Runtime 服务"
 				: "Web Gateway 和 Web Runtime 服务";
 			console.log(`${serviceLabel}${action === "stop" ? "已停止" : action === "restart" ? "已重启" : "已启动"}。`);
-			if (process.platform === "darwin" && interactive && (action === "install" || action === "reconcile")) {
-				await runPostServiceMacosPermissions(options.permissionsGatewayModule);
-			}
 		}
 	}
 	return result;
@@ -403,24 +377,6 @@ export async function reconcileWebServicesAfterUpdate(
 	}
 }
 
-export async function runWebPermissionsCommand(
-	args: readonly string[],
-	gatewayModule?: Pick<WebGatewayModule, "runMacosPermissionsCommand">,
-): Promise<void> {
-	const action = args[0] as "status" | "setup" | undefined;
-	const onlyIfRequired = action === "setup" && args[1] === "--if-required" && args.length === 2;
-	if (!action || !["status", "setup"].includes(action) || (!onlyIfRequired && args.length !== 1)) {
-		throw new Error("用法：lc web permissions <status|setup [--if-required]>");
-	}
-	const module = gatewayModule ?? (await loadGatewayModule());
-	const result = await module.runMacosPermissionsCommand({
-		action,
-		agentDir: getAgentDir(),
-		...(onlyIfRequired ? { onlyIfRequired: true } : {}),
-	});
-	console.log(JSON.stringify(result, null, "\t"));
-}
-
 export async function runWebControlCommand(
 	args: readonly string[],
 	options: { gatewayModule?: Pick<WebGatewayModule, "runWebComponentAction"> } = {},
@@ -453,7 +409,7 @@ export async function runWebCommand(args: readonly string[] = []): Promise<void>
 			? `${settings.commandName} web 会启动并托管 Vite HMR 前端、Gateway 和 Runtime。`
 			: `默认启动为后台模式；需要前台运行时使用：${settings.commandName} web --foreground。`;
 		console.log(
-			`用法：${settings.commandName} web\n\n首次运行会依次配置白名单 IP、Web 端口、Runtime 端口和连接密码。\nWeb 默认端口：${settings.defaultPort}；Runtime 默认端口：${settings.defaultRuntimePort}。${developmentFrontend}\n配置文件：${settings.configFileName ?? "web-config.json"}。\n${launchMode}\n\n组件命令：\n  ${settings.commandName} web gateway status|stop|start|restart\n  ${settings.commandName} web runtime status|stop|start|restart\n\n服务命令：\n  ${settings.commandName} web service install\n  ${settings.commandName} web service status\n  ${settings.commandName} web service restart\n  ${settings.commandName} web service uninstall\n\nmacOS 授权：\n  ${settings.commandName} web permissions status\n  ${settings.commandName} web permissions setup\n`,
+			`用法：${settings.commandName} web\n\n首次运行会依次配置白名单 IP、Web 端口、Runtime 端口和连接密码。\nWeb 默认端口：${settings.defaultPort}；Runtime 默认端口：${settings.defaultRuntimePort}。${developmentFrontend}\n配置文件：${settings.configFileName ?? "web-config.json"}。\n${launchMode}\n\n组件命令：\n  ${settings.commandName} web gateway status|stop|start|restart\n  ${settings.commandName} web runtime status|stop|start|restart\n\n服务命令：\n  ${settings.commandName} web service install\n  ${settings.commandName} web service status\n  ${settings.commandName} web service restart\n  ${settings.commandName} web service uninstall\n`,
 		);
 		return;
 	}
@@ -464,8 +420,6 @@ export async function runWebCommand(args: readonly string[] = []): Promise<void>
 		if (!foreground && controlArgs.length > 0) {
 			if (controlArgs[0] === "service") {
 				await runWebServiceCommand(controlArgs.slice(1));
-			} else if (controlArgs[0] === "permissions") {
-				await runWebPermissionsCommand(controlArgs.slice(1));
 			} else {
 				await runWebControlCommand(controlArgs);
 			}
@@ -508,9 +462,6 @@ export async function runWebCommand(args: readonly string[] = []): Promise<void>
 		backgroundInvocation: gatewayInvocation,
 		...(serviceVersion ? { serviceVersion } : {}),
 	});
-	if (process.platform === "darwin" && process.stdin.isTTY && process.stdout.isTTY) {
-		await runPostServiceMacosPermissions();
-	}
 }
 
 export async function runWebRuntimeCommand(args: readonly string[]): Promise<void> {

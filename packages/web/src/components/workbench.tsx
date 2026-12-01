@@ -31,7 +31,6 @@ import {
 import type { ConversationView as ConversationViewComponent } from "./workbench/conversation";
 import {
 	DirectoryDialog,
-	GitCredentialAuthorizationDialog,
 	ProjectRenameDialog,
 	Toast,
 	UiRequestDialog,
@@ -878,7 +877,6 @@ export function Workbench({
 				onClose={() => setDirectoryOpen(false)}
 			/>
 			<ProjectRenameDialog project={editingProject} actions={actions} onClose={() => setEditingProject(undefined)} />
-			<GitCredentialAuthorizationDialog state={state} actions={actions} />
 			<UiRequestDialog state={state} actions={actions} />
 		</div>
 		</InteractiveUiActionProvider>

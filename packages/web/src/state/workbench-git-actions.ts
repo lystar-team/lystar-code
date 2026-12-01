@@ -1,7 +1,7 @@
 import { useCallback } from "react";
 import type { GitMutation } from "@lystar/code-web-protocol";
 import { webApi } from "../adapters/host-protocol/api.ts";
-import { errorMessage, gitCredentialAuthorizationMessage, gitFileStatsKey, sameGitStatus } from "./workbench-state.ts";
+import { errorMessage, gitFileStatsKey, sameGitStatus } from "./workbench-state.ts";
 import type { ShowToast, GitFileDiffStats, WorkbenchState } from "./workbench-types.ts";
 
 type StateRef = { current: WorkbenchState };
@@ -237,12 +237,7 @@ export function useWorkbenchGitActions({
 				showToast(result.message, "success");
 				return true;
 			} catch (error) {
-				const authorizationMessage = gitCredentialAuthorizationMessage(error);
-				if (authorizationMessage) {
-					updateState((current) => ({ ...current, gitCredentialAuthorizationMessage: authorizationMessage }));
-				} else {
-					showToast(errorMessage(error), "error");
-				}
+				showToast(errorMessage(error), "error");
 				await loadGitStatusRef.current(true).catch(() => {});
 				return false;
 			} finally {
@@ -254,11 +249,6 @@ export function useWorkbenchGitActions({
 			}
 		},
 		[loadGitBranches, loadGitHistory, loadGitRepositoryStats, showToast, updateState],
-	);
-
-	const closeGitCredentialAuthorization = useCallback(
-		() => updateState((current) => ({ ...current, gitCredentialAuthorizationMessage: undefined })),
-		[updateState],
 	);
 
 	const closeGitDiff = useCallback(() => {
@@ -274,7 +264,6 @@ export function useWorkbenchGitActions({
 		loadGitCommit,
 		closeGitCommit,
 		mutateGit,
-		closeGitCredentialAuthorization,
 		loadGitDiff,
 		closeGitDiff,
 	};

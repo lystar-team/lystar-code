@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+### Changed
+
+- macOS 的 Gateway 和 Runtime 统一改为当前用户 LaunchAgent，安装、升级、重启服务都不再需要管理员密码；锁屏和休眠期间继续运行。
+- macOS 的 Git HTTPS 凭据改用系统 `git-credential-osxkeychain`，首次访问由 macOS 弹窗授权，不再读取登录钥匙串密码。安装器在 Rosetta 终端下自动选择 Apple Silicon 原生包，并清除浏览器下载带来的 quarantine 标记。
+- 安装器在 Web 服务启动失败时自动回退到上一个版本并恢复旧服务，不再留下半升级状态。
+
+### Removed
+
+- 移除 macOS 系统授权向导（`lc web permissions`、Web 设置页“系统授权”），以及配套的 root 特权 helper、sudoers 规则、`web/bin` 包装器、钥匙串批量授权和 LaunchDaemon 安装逻辑。
+
+### Fixed
+
+- 修复多会话并行时运行端被同步工作阻塞：扩展工厂按 cwd 分槽缓存并复用同一个 jiti 实例，扩展导入 `@earendil-works/pi-coding-agent/core` 时不再把 SDK 产物逐个重新编译。
+- 修复切换会话后已结束步骤的卡片残留在对话末尾：切回缓存会话时补一次快照复核，尾部只渲染仍在运行的步骤。
+- 降低 Web 端轮询与列表开销：Git 面板轮询改为 15 秒且慢请求不叠加，会话列表并发读取索引，虚拟列表回调保持稳定引用。
+
 ## [1.5.0-lystar.2] - 2026-11-03
 
 ### Changed

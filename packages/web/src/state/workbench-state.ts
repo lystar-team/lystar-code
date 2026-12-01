@@ -2,7 +2,6 @@ import type { GitStatus, SessionProgress } from "@lystar/code-web-protocol";
 import { webApi } from "../adapters/host-protocol/api.ts";
 import type {
 	ProjectTreeResponse,
-	SystemPermissionsResponse,
 	WebOperation,
 	WebProject,
 	WebSessionSnapshot,
@@ -96,39 +95,6 @@ export function applyTheme(theme: ThemeMode): void {
 
 export function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
-}
-
-export const GIT_KEYCHAIN_AUTHORIZATION_MARKER = "LYSTAR_GIT_KEYCHAIN_AUTHORIZATION_REQUIRED";
-export const GIT_KEYCHAIN_AUTHORIZATION_MESSAGE =
-	"Git 需要访问这台 Mac 的登录钥匙串，本次后台操作已停止。请在运行 LYStar Code Web 的 Mac 本机终端执行 lc web permissions setup，在终端隐藏输入一次登录钥匙串密码完成批量授权，完成后回到 Web 重试。";
-
-export function gitCredentialAuthorizationMessageFromSystemPermissions(
-	permissions: SystemPermissionsResponse,
-): string | undefined {
-	if (!permissions.supported) return undefined;
-	const keychain = permissions.permissions.find((permission) => permission.id === "keychain");
-	if (keychain?.state !== "required") return undefined;
-	return keychain.message || GIT_KEYCHAIN_AUTHORIZATION_MESSAGE;
-}
-
-export function gitCredentialAuthorizationMessage(value: unknown): string | undefined {
-	const candidate = value && typeof value === "object" ? (value as { code?: unknown; message?: unknown }) : undefined;
-	const code = typeof candidate?.code === "string" ? candidate.code : undefined;
-	const message =
-		typeof candidate?.message === "string"
-			? candidate.message
-			: typeof value === "string"
-				? value
-				: value instanceof Error
-					? value.message
-					: "";
-	if (
-		code !== "git_credentials_required" &&
-		!message.includes(GIT_KEYCHAIN_AUTHORIZATION_MARKER) &&
-		!(/Git|git/u.test(message) && /钥匙串|keychain/iu.test(message) && message.includes("lc web permissions setup"))
-	)
-		return undefined;
-	return code === "git_credentials_required" && message.trim() ? message.trim() : GIT_KEYCHAIN_AUTHORIZATION_MESSAGE;
 }
 
 export function hasMeaningfulSessionFirstMessage(value: string): boolean {
@@ -345,16 +311,6 @@ export function sessionActivityFromProgress(progress: SessionProgress): "running
 	}
 }
 
-export function gitCredentialAuthorizationMessageFromProgress(progress: SessionProgress): string | undefined {
-	if (progress.type === "tool_state" && progress.activity.state === "error") {
-		return gitCredentialAuthorizationMessage(progress.activity.error);
-	}
-	if (progress.type === "tool_end" && progress.status === "error") {
-		return gitCredentialAuthorizationMessage(progress.summary);
-	}
-	return undefined;
-}
-
 export function transcriptText(item: WebTranscriptItem): string {
 	return item.view && "text" in item.view ? item.view.text : "";
 }
@@ -501,7 +457,6 @@ export function initialState(): WorkbenchState {
 		gitHistoryLoading: false,
 		gitCommitLoading: false,
 		gitDiffLoading: false,
-		gitCredentialAuthorizationMessage: undefined,
 		fileTreeLoading: false,
 		fileTreeRootPath: undefined,
 		fileTreeCache: {},

@@ -109,34 +109,20 @@ export async function runWebRuntimeCli(args: readonly string[] = process.argv.sl
 			return;
 		}
 		if (command === "install") {
-			print(await installRuntimeService(endpoint, args.includes("--interactive-admin")));
+			print(await installRuntimeService(endpoint));
 			return;
 		}
 		if (command === "ensure") {
-			print(await ensureRuntimeService(endpoint, undefined, undefined, args.includes("--interactive-admin")));
+			print(await ensureRuntimeService(endpoint));
 			return;
 		}
 		if (command === "stop") {
-			print(
-				await stopRuntimeService(
-					endpoint,
-					args.includes("--force"),
-					undefined,
-					undefined,
-					args.includes("--interactive-admin"),
-				),
-			);
+			print(await stopRuntimeService(endpoint, args.includes("--force")));
 			return;
 		}
 		if (command === "uninstall") {
-			await stopRuntimeService(
-				endpoint,
-				args.includes("--force"),
-				undefined,
-				undefined,
-				args.includes("--interactive-admin"),
-			);
-			removeRuntimeService(endpoint, undefined, undefined, args.includes("--interactive-admin"));
+			await stopRuntimeService(endpoint, args.includes("--force"));
+			removeRuntimeService(endpoint);
 			print({ removed: true, endpoint });
 			return;
 		}
@@ -167,7 +153,7 @@ export async function runWebRuntimeCli(args: readonly string[] = process.argv.sl
 			return;
 		}
 		throw new Error(
-			"用法：lystar-web-runtime [stdio|serve [--endpoint <地址>]|probe|status|install [--interactive-admin]|ensure|connect --stdio|stop [--force]|uninstall [--force]]",
+			"用法：lystar-web-runtime [stdio|serve [--endpoint <地址>]|probe|status|install|ensure|connect --stdio|stop [--force]|uninstall [--force]]",
 		);
 	} catch (error) {
 		if (command === "serve")

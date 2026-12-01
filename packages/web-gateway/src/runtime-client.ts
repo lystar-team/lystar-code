@@ -283,7 +283,7 @@ export function ensurePersistentRuntime(config: WebGatewayConfig): Promise<void>
 		if (!config.manageRuntime) throw new Error(`Web Runtime 未运行或无响应：${config.runtimeEndpoint}`);
 		if (status.installed) {
 			if (status.reachable && (await hasIncompatibleRuntimeVersion(config.runtimeEndpoint))) return;
-			await ensureRuntimeService(config.runtimeEndpoint, serviceProfile, serviceInvocation, false, config.agentDir);
+			await ensureRuntimeService(config.runtimeEndpoint, serviceProfile, serviceInvocation, config.agentDir);
 			return;
 		}
 		if (status.reachable) return;
@@ -421,14 +421,7 @@ export async function connectRuntimeClient(
 				false,
 			);
 		}
-		await stopRuntimeService(
-			config.runtimeEndpoint,
-			true,
-			config.serviceProfile,
-			serviceInvocation,
-			false,
-			config.agentDir,
-		);
+		await stopRuntimeService(config.runtimeEndpoint, true, config.serviceProfile, serviceInvocation, config.agentDir);
 		await ensurePersistentRuntime(config);
 		return openRuntimeClient(config, clientInstanceId, onEvent, onClose);
 	}
