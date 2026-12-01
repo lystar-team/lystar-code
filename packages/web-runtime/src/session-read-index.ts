@@ -12,6 +12,34 @@ import type {
 	SessionTranscriptOptions,
 } from "./session-read-index-protocol.ts";
 
+// 同时向索引进程发出的列表请求数：足够重叠等待，也不会集中打开几百个大文件。
+const SESSION_LIST_CONCURRENCY = 8;
+
+async function mapWithConcurrency<T, R>(
+	items: readonly T[],
+	limit: number,
+	run: (item: T) => Promise<R>,
+): Promise<R[]> {
+	const results = new Array<R>(items.length);
+	let next = 0;
+	let failure: { error: unknown } | undefined;
+	const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+		while (failure === undefined) {
+			const index = next++;
+			if (index >= items.length) return;
+			try {
+				results[index] = await run(items[index]!);
+			} catch (error) {
+				// 首个失败就停止继续拉取，仍把原始错误交给调用方。
+				failure = { error };
+			}
+		}
+	});
+	await Promise.all(workers);
+	if (failure) throw failure.error;
+	return results;
+}
+
 export class SessionReadIndex {
 	private worker?: ChildProcessWithoutNullStreams;
 	private nextId = 0;
@@ -111,18 +139,21 @@ export class SessionReadIndex {
 			if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
 			throw error;
 		}
-		const sessions: SessionInfo[] = [];
-		// 按目录顺序建立冷索引，避免一次打开该项目的全部历史大文件。
-		for (const name of files) {
-			if (!name.endsWith(".jsonl")) continue;
-			const file = resolvePath(directory, name);
-			let info: SessionIndexMetadata;
+		const paths = files.filter((name) => name.endsWith(".jsonl")).map((name) => resolvePath(directory, name));
+		// 逐文件请求一个来回，大项目单次列表要等几百次往返；侧车进程本身按请求并发处理，
+		// 这里限制并发数，既能重叠等待，也不会一次打开该项目的全部历史大文件。
+		const inspected = await mapWithConcurrency(paths, SESSION_LIST_CONCURRENCY, async (file) => {
 			try {
-				info = await this.inspect(file, writerLocked(file));
+				return { file, info: await this.inspect(file, writerLocked(file)) };
 			} catch (error) {
-				if (["ENOENT", "session_invalid"].includes((error as NodeJS.ErrnoException).code ?? "")) continue;
+				if (["ENOENT", "session_invalid"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined;
 				throw error;
 			}
+		});
+		const sessions: SessionInfo[] = [];
+		for (const entry of inspected) {
+			if (!entry) continue;
+			const { file, info } = entry;
 			const header = info.header;
 			sessions.push({
 				path: file,

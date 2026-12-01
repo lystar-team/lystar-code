@@ -6,6 +6,7 @@ import * as bundledPiTui from "@earendil-works/pi-tui";
 import * as bundledTypebox from "typebox";
 import * as bundledTypeboxCompile from "typebox/compile";
 import * as bundledTypeboxValue from "typebox/value";
+import * as bundledPiCodingAgentCore from "../../core/index.ts";
 // This import is safe because loader.ts exports are not re-exported from index.ts.
 // Extensions can therefore import from @earendil-works/pi-coding-agent.
 import * as bundledPiCodingAgent from "../../index.ts";
@@ -31,6 +32,10 @@ export const VIRTUAL_MODULES: Record<string, unknown> = {
 	"@earendil-works/pi-ai/oauth": bundledPiAiOauth,
 	"@earendil-works/pi-ai/providers/all": bundledPiAiProviders,
 	"@earendil-works/pi-coding-agent": bundledPiCodingAgent,
+	// Extensions that only need core APIs import the `core` subpath. Mapping it here keeps
+	// source checkouts from resolving that specifier to the workspace dist tree, which jiti
+	// would otherwise transform file by file on the runtime event loop.
+	"@earendil-works/pi-coding-agent/core": bundledPiCodingAgentCore,
 	"@mariozechner/pi-agent-core": bundledPiAgentCore,
 	"@mariozechner/pi-tui": bundledPiTui,
 	"@mariozechner/pi-ai": bundledPiAiExtensionView,
@@ -39,4 +44,5 @@ export const VIRTUAL_MODULES: Record<string, unknown> = {
 	"@mariozechner/pi-ai/oauth": bundledPiAiOauth,
 	"@mariozechner/pi-ai/providers/all": bundledPiAiProviders,
 	"@mariozechner/pi-coding-agent": bundledPiCodingAgent,
+	"@mariozechner/pi-coding-agent/core": bundledPiCodingAgentCore,
 };

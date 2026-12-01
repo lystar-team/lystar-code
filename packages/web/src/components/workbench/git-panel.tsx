@@ -60,6 +60,9 @@ const GIT_VIEW_TABS: readonly WorkbenchTabOption<"tree" | "list">[] = [
 	{ icon: List, label: "列表", value: "list" },
 ];
 
+// 每次轮询都会在 Runtime 里启动 git 子进程，面板打开时每 15 秒兜底一次即可。
+const GIT_PANEL_POLL_MS = 15_000;
+
 type GitDirectoryNode = {
 	name: string;
 	path: string;
@@ -167,8 +170,11 @@ export function GitPanel({ state, actions }: { state: WorkbenchState; actions: W
 
 	useEffect(() => {
 		if (!state.currentProjectId || !state.inspectorOpen || state.inspectorMode !== "git") return;
-		const timer = window.setInterval(() => {
-			if (document.visibilityState === "hidden") return;
+		// 面板轮询只负责兜底：慢请求不叠加下一轮，页签重新可见时立即补一次。
+		let polling = false;
+		const poll = () => {
+			if (polling || document.visibilityState === "hidden") return;
+			polling = true;
 			void actions.loadGitStatus(true)
 				.then(() => Promise.allSettled([
 					actions.loadGitBranches(repositoryPath),
@@ -176,9 +182,16 @@ export function GitPanel({ state, actions }: { state: WorkbenchState; actions: W
 						? [actions.loadGitHistory(repositoryPath)]
 						: []),
 				]))
-				.catch(() => {});
-		}, 5000);
-		return () => window.clearInterval(timer);
+				.catch(() => {})
+				.finally(() => { polling = false; });
+		};
+		const handleVisibilityChange = () => { if (document.visibilityState === "visible") poll(); };
+		const timer = window.setInterval(poll, GIT_PANEL_POLL_MS);
+		document.addEventListener("visibilitychange", handleVisibilityChange);
+		return () => {
+			window.clearInterval(timer);
+			document.removeEventListener("visibilitychange", handleVisibilityChange);
+		};
 	}, [actions.loadGitBranches, actions.loadGitHistory, actions.loadGitStatus, history?.commits.length, panelTab, repositoryPath, state.currentProjectId, state.inspectorMode, state.inspectorOpen]);
 
 	const stagedFiles = selectedRepository?.files.filter((file) => file.staged) ?? [];

@@ -65,7 +65,13 @@ export function ConversationList({
 	const offsetObserver = useRef<((offset: number, isScrolling: boolean) => void)>();
 	const offsetReadFrame = useRef<number>();
 	const expansionFrame = useRef<number>();
-	const getItemKey = useCallback((index: number) => model.rows[index]!.key, [model.rows]);
+	// 虚拟列表回调保持稳定引用：流式增量只改尾部内容时，每帧重算整份测量的代价不再出现。
+	// 行窗口真正变化（切会话、补更早历史）由下面的布局 effect 显式重新测量。
+	const rowsRef = useRef(model.rows);
+	rowsRef.current = model.rows;
+	const nodesRef = useRef(model.nodes);
+	nodesRef.current = model.nodes;
+	const getItemKey = useCallback((index: number) => rowsRef.current[index]!.key, []);
 	const rangeExtractor = useCallback((range: Range) => {
 		const indexes = new Set(defaultRangeExtractor(range));
 		const includeHeaders = (nodes: ConversationListNode[]) => {
@@ -75,9 +81,9 @@ export function ConversationList({
 				includeHeaders(node.children);
 			}
 		};
-		includeHeaders(model.nodes);
+		includeHeaders(nodesRef.current);
 		return [...indexes].sort((a, b) => a - b);
-	}, [model.nodes]);
+	}, []);
 	const restoredMeasurements = useMemo(() => {
 		const sizes = new Map(initial?.measurements.map((item) => [String(item.key), item.size]));
 		let offset = EDGE_PADDING;
@@ -135,6 +141,17 @@ export function ConversationList({
 		useAnimationFrameWithResizeObserver: false,
 		rangeExtractor,
 	});
+	// 回调引用稳定后，行窗口变化（切会话、补更早历史、分支切换）不会再自动重置测量；
+	// 以首行 key 作为窗口身份，变化时显式重新测量。首次挂载沿用已保存的测量，不重排。
+	const windowKey = `${sessionKey}\u0000${model.rows[0]?.key ?? ""}`;
+	const measuredWindowKey = useRef<string | undefined>(undefined);
+	useLayoutEffect(() => {
+		if (!viewport) return;
+		if (measuredWindowKey.current === windowKey) return;
+		const first = measuredWindowKey.current === undefined;
+		measuredWindowKey.current = windowKey;
+		if (!first) virtualizer.measure();
+	}, [viewport, virtualizer, windowKey]);
 	const active = useRef({ model, onSnapshot, onAtBottom, onAtTop });
 	active.current = { model, onSnapshot, onAtBottom, onAtTop };
 	const lastBottom = useRef<boolean>();

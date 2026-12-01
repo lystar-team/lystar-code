@@ -13,6 +13,7 @@ import {
 	applyPromptAccepted,
 	canSendPrompt,
 	clearUncommittedUserPrompts,
+	hasActiveSessionSnapshot,
 	hasActiveSessionWork,
 	promptDisplayText,
 	removeQueuedUserPrompt,
@@ -367,6 +368,15 @@ export function useWorkbenchSessionActions({
 				if (previous.sessionId && sessionChanged && !hasActiveSessionWork(previous))
 					void webApi.release(previous.sessionId).catch(() => {});
 				if (sessionChanged && !projectChanged && restoreCachedSession(sessionId)) {
+					// 缓存里的 activity 与直播步骤可能已落后于运行端：切回后补一次快照复核。
+					// 快照确认会话已结束时再补读尾页，让残留的直播内容按落盘结果收口。
+					void loadSessionSnapshot(sessionId)
+						.then(() => {
+							if (stateRef.current.sessionId !== sessionId) return;
+							const snapshot = stateRef.current.session;
+							if (snapshot && !hasActiveSessionSnapshot(snapshot)) scheduleTranscriptRefresh(sessionId);
+						})
+						.catch(() => {});
 					if (stateRef.current.inspectorMode === "tree")
 						void loadSessionTreeRef.current().catch((error) => showToast(errorMessage(error), "error"));
 					return;
@@ -520,11 +530,13 @@ export function useWorkbenchSessionActions({
 			restoreCachedSession,
 			flushPendingTextProgress,
 			loadSessionOperations,
+			loadSessionSnapshot,
 			loadSubagents,
 			loadTranscript,
 			readSelectedSession,
 			showToast,
 			subscribeSessionAndWait,
+			scheduleTranscriptRefresh,
 			transitionState,
 			updateState,
 		],

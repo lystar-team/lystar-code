@@ -11,7 +11,7 @@ import type { Provider } from "@earendil-works/pi-ai";
 import type { KeyId } from "@earendil-works/pi-tui";
 import type { createJiti } from "jiti";
 import { CONFIG_DIR_NAME, getAgentDir, isBunBinary, isBundledNode } from "../../config.ts";
-import { pathsEqual, resolvePath } from "../../utils/paths.ts";
+import { resolvePath } from "../../utils/paths.ts";
 import { createEventBus, type EventBus } from "../event-bus.ts";
 import type { ExecOptions } from "../exec.ts";
 import { execCommand } from "../exec.ts";
@@ -133,9 +133,36 @@ function getAliases(): Record<string, string> {
 
 type HandlerFn = (...args: unknown[]) => Promise<unknown>;
 
-let extensionCacheCwd: string | undefined;
+type JitiRuntime = { instance: ReturnType<typeof createJiti> };
+
+let jitiRuntimePromise: Promise<JitiRuntime> | undefined;
+
+/**
+ * One jiti instance per process. `moduleCache` stays off so every import re-evaluates the
+ * extension module, while the instance keeps its resolver, cache directory and transform
+ * cache warm across sessions.
+ */
+function getJitiRuntime(): Promise<JitiRuntime> {
+	jitiRuntimePromise ??= (async () => {
+		const createJitiImpl = await getCreateJiti();
+		// Compiled binaries and the bundled Node distribution use embedded modules.
+		// Source TypeScript reuses host modules and root tsconfig paths. Unbundled
+		// Node builds use dist aliases and do not need the bundled virtual modules.
+		const resolutionOptions = usesEmbeddedModules
+			? { virtualModules: await getVirtualModules(), tryNative: false }
+			: isTypeScriptSourceRuntime
+				? { virtualModules: await getVirtualModules(), tsconfigPaths: true }
+				: { alias: getAliases() };
+		return { instance: createJitiImpl(import.meta.url, { moduleCache: false, ...resolutionOptions }) };
+	})();
+	return jitiRuntimePromise;
+}
+
+// 同一进程里同时跑多个项目的会话：工厂缓存按 cwd 分槽，切项目不再清空全部扩展。
+const EXTENSION_CACHE_CWD_LIMIT = 8;
+
 let extensionCacheGeneration = 0;
-const extensionCache = new Map<string, ExtensionFactory>();
+const extensionFactoriesByCwd = new Map<string, Map<string, ExtensionFactory>>();
 
 interface ExtensionCacheToken {
 	cwd: string;
@@ -143,18 +170,53 @@ interface ExtensionCacheToken {
 }
 
 export function clearExtensionCache(): void {
-	extensionCache.clear();
-	extensionCacheCwd = undefined;
+	extensionFactoriesByCwd.clear();
+	jitiRuntimePromise = undefined;
 	extensionCacheGeneration++;
 }
 
-function useExtensionCacheCwd(cwd: string): ExtensionCacheToken {
-	const resolvedCwd = resolvePath(cwd);
-	if (extensionCacheCwd !== undefined && !pathsEqual(extensionCacheCwd, resolvedCwd)) {
-		clearExtensionCache();
+function isCurrentCacheToken(cacheToken: ExtensionCacheToken | undefined): cacheToken is ExtensionCacheToken {
+	return cacheToken !== undefined && cacheToken.generation === extensionCacheGeneration;
+}
+
+/** 读取命中也算一次使用：LRU 从最久未用的 cwd 开始淘汰。 */
+function extensionCacheSlot(cwd: string, create: boolean): Map<string, ExtensionFactory> | undefined {
+	const existing = extensionFactoriesByCwd.get(cwd);
+	if (existing) {
+		extensionFactoriesByCwd.delete(cwd);
+		extensionFactoriesByCwd.set(cwd, existing);
+		return existing;
 	}
-	extensionCacheCwd = resolvedCwd;
-	return { cwd: resolvedCwd, generation: extensionCacheGeneration };
+	if (!create) return undefined;
+	const slot = new Map<string, ExtensionFactory>();
+	extensionFactoriesByCwd.set(cwd, slot);
+	while (extensionFactoriesByCwd.size > EXTENSION_CACHE_CWD_LIMIT) {
+		const oldest = extensionFactoriesByCwd.keys().next().value;
+		if (oldest === undefined || oldest === cwd) break;
+		extensionFactoriesByCwd.delete(oldest);
+	}
+	return slot;
+}
+
+function readCachedExtensionFactory(
+	cacheToken: ExtensionCacheToken | undefined,
+	extensionPath: string,
+): ExtensionFactory | undefined {
+	if (!isCurrentCacheToken(cacheToken)) return undefined;
+	return extensionCacheSlot(cacheToken.cwd, false)?.get(extensionPath);
+}
+
+function writeCachedExtensionFactory(
+	cacheToken: ExtensionCacheToken | undefined,
+	extensionPath: string,
+	factory: ExtensionFactory,
+): void {
+	if (!isCurrentCacheToken(cacheToken)) return;
+	extensionCacheSlot(cacheToken.cwd, true)?.set(extensionPath, factory);
+}
+
+function extensionCacheToken(cwd: string): ExtensionCacheToken {
+	return { cwd: resolvePath(cwd), generation: extensionCacheGeneration };
 }
 
 /**
@@ -594,44 +656,17 @@ function createExtensionAPI(
 	};
 }
 
-function isCurrentCacheToken(cacheToken: ExtensionCacheToken | undefined): cacheToken is ExtensionCacheToken {
-	return (
-		cacheToken !== undefined &&
-		extensionCacheCwd === cacheToken.cwd &&
-		extensionCacheGeneration === cacheToken.generation
-	);
-}
-
 async function loadExtensionModule(extensionPath: string, cacheToken?: ExtensionCacheToken) {
-	if (isCurrentCacheToken(cacheToken)) {
-		const cachedFactory = extensionCache.get(extensionPath);
-		if (cachedFactory) {
-			return cachedFactory;
-		}
-	}
+	const cachedFactory = readCachedExtensionFactory(cacheToken, extensionPath);
+	if (cachedFactory) return cachedFactory;
 
-	const createJitiImpl = await getCreateJiti();
-	// Compiled binaries and the bundled Node distribution use embedded modules.
-	// Source TypeScript reuses host modules and root tsconfig paths. Unbundled
-	// Node builds use dist aliases and do not need the bundled virtual modules.
-	const resolutionOptions = usesEmbeddedModules
-		? { virtualModules: await getVirtualModules(), tryNative: false }
-		: isTypeScriptSourceRuntime
-			? { virtualModules: await getVirtualModules(), tsconfigPaths: true }
-			: { alias: getAliases() };
-	const jiti = createJitiImpl(import.meta.url, {
-		moduleCache: false,
-		...resolutionOptions,
-	});
-
-	const module = await jiti.import(extensionPath, { default: true });
+	const { instance } = await getJitiRuntime();
+	const module = await instance.import(extensionPath, { default: true });
 	const factory = module as ExtensionFactory;
 	if (typeof factory !== "function") {
 		return undefined;
 	}
-	if (isCurrentCacheToken(cacheToken)) {
-		extensionCache.set(extensionPath, factory);
-	}
+	writeCachedExtensionFactory(cacheToken, extensionPath, factory);
 	return factory;
 }
 
@@ -730,7 +765,7 @@ async function loadExtensionsInternal(
 	const extensions: Extension[] = [];
 	const errors: Array<{ path: string; error: string }> = [];
 	const warnings: Array<{ path: string; warning: string }> = [];
-	const cacheToken = useCache ? useExtensionCacheCwd(cwd) : undefined;
+	const cacheToken = useCache ? extensionCacheToken(cwd) : undefined;
 	const resolvedCwd = cacheToken?.cwd ?? resolvePath(cwd);
 	const resolvedEventBus = eventBus ?? createEventBus();
 	const resolvedRuntime = runtime ?? createExtensionRuntime();

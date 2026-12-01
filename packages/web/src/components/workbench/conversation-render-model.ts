@@ -584,6 +584,8 @@ export function appendLiveRenderItems(
 		const existing = next.find((entry): entry is AgentStepRenderItem => entry.kind === "agent-step" && entry.key === key);
 		const step = steps[stepId];
 		if (!step) return false;
+		// 结束的步骤只从已提交位置渲染；在这里新建一份，就是切换会话后残留在尾部的步骤卡片。
+		if (!existing && step.status !== "running") return false;
 		if (existing) {
 			existing.live = true;
 			if (!existing.items.some((candidate) => candidate.key === item.key)) existing.items.push(item);
@@ -690,9 +692,11 @@ export function appendLiveRenderItems(
 		if (existing) {
 			existing.live = true;
 			existing.step = step;
-		} else {
-			next.push({ kind: "agent-step", key, live: true, step, items: [] });
+			continue;
 		}
+		// 只有进行中的步骤允许出现在已提交游标之后；结束的步骤等它的落盘位置。
+		if (step.status !== "running") continue;
+		next.push({ kind: "agent-step", key, live: true, step, items: [] });
 	}
 	return next;
 }
