@@ -64,16 +64,18 @@ jobs:
 
       - name: Verify archive before install
         run: |
+          set -x
           version="${{ steps.target.outputs.version }}"
           archive="$RUNNER_TEMP/release/lystar-agent-v$version-${{ matrix.platform }}.tar.gz"
           expected="$(awk -v file="$(basename "$archive")" '$2 == file || $2 == "*" file { print $1 }' "$RUNNER_TEMP/release/SHA256SUMS")"
           actual="$(shasum -a 256 "$archive" | awk '{print $1}')"
           test "$actual" = "$expected"
           test -x "$RUNNER_TEMP/release/install.sh"
+          tar -tzf "$archive" > "$RUNNER_TEMP/archive-contents.txt"
           # 归档不得再携带 root 特权栈。
-          ! tar -tzf "$archive" | grep -E 'web/bin/(sudo|security|osascript|git-credential-lystar)$|PrivilegedHelperTools'
-          tar -tzf "$archive" | grep -Fq "lystar-agent/native/${{ matrix.platform }}/prebuilds/${{ matrix.platform }}/darwin-platform.node"
-          tar -tzf "$archive" | grep -Fq "lystar-agent/native/session-index/${{ matrix.platform }}/lystar-session-index"
+          ! grep -E 'web/bin/(sudo|security|osascript|git-credential-lystar)$|PrivilegedHelperTools' "$RUNNER_TEMP/archive-contents.txt"
+          grep -Fxq "lystar-agent/native/darwin/prebuilds/${{ matrix.platform }}/darwin-platform.node" "$RUNNER_TEMP/archive-contents.txt"
+          grep -Fxq "lystar-agent/native/session-index/${{ matrix.platform }}/lystar-session-index" "$RUNNER_TEMP/archive-contents.txt"
 
       - name: Install and run
         run: |
