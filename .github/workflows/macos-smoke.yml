@@ -70,7 +70,8 @@ jobs:
           expected="$(awk -v file="$(basename "$archive")" '$2 == file || $2 == "*" file { print $1 }' "$RUNNER_TEMP/release/SHA256SUMS")"
           actual="$(shasum -a 256 "$archive" | awk '{print $1}')"
           test "$actual" = "$expected"
-          test -x "$RUNNER_TEMP/release/install.sh"
+          # Release 资产不保留可执行位，按 bash 脚本调用。
+          test -f "$RUNNER_TEMP/release/install.sh"
           tar -tzf "$archive" > "$RUNNER_TEMP/archive-contents.txt"
           # 归档不得再携带 root 特权栈。
           ! grep -E 'web/bin/(sudo|security|osascript|git-credential-lystar)$|PrivilegedHelperTools' "$RUNNER_TEMP/archive-contents.txt"
