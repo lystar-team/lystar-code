@@ -233,7 +233,7 @@ check_upgrade_rollback_and_uninstall() {
     [[ -e "$home/.pi/agent/settings.json" ]]
 }
 
-check_web_reconcile_failure_keeps_new_version() {
+check_web_reconcile_failure_rolls_back() {
     local home="$tmp/home-web-reconcile-failure"
     local install_root="$home/.local/share/lystar-agent"
     local old_version="0.9.0-lystar.9"
@@ -250,9 +250,8 @@ check_web_reconcile_failure_keeps_new_version() {
         exit 1
     fi
 
-    [[ "$(readlink "$install_root/current")" == "versions/$VERSION" ]]
-    [[ "$(readlink "$install_root/previous")" == "versions/$old_version" ]]
-    grep -F '应用版本不会因 Web 服务错误回退' "$output" >/dev/null
+    [[ "$(readlink "$install_root/current")" == "versions/$old_version" ]]
+    grep -F '已回退到' "$output" >/dev/null
 }
 
 check_inherited_service_version() {
@@ -302,7 +301,7 @@ install_without_path_update
 install_with_wget_only
 reject_bad_checksum
 check_upgrade_rollback_and_uninstall
-check_web_reconcile_failure_keeps_new_version
+check_web_reconcile_failure_rolls_back
 
 if HOME="$tmp/home-missing-version" bash "$ROOT/scripts/install.sh" --version >/dev/null 2>&1; then
     printf 'installer unexpectedly accepted --version without a value\n' >&2

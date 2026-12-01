@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.5.0-lystar.3] - 2026-12-01
+
 ### Changed
 
 - macOS 的 Gateway 和 Runtime 统一改为当前用户 LaunchAgent，安装、升级、重启服务都不再需要管理员密码；锁屏和休眠期间继续运行。

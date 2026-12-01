@@ -93,8 +93,8 @@ die() {
 
 die_after_activation() {
     printf '\n[失败] %s\n' "$1" >&2
-    printf '  LYStar Code 当前版本保持为 %s。\n' "$2" >&2
-    printf '  应用版本不会因 Web 服务错误回退。\n' >&2
+    printf '  LYStar Code 当前版本为 %s。\n' "$2" >&2
+    printf '  可运行 lc web service status 查看服务状态。\n' >&2
     exit 1
 }
 
