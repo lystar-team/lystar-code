@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [1.5.0-lystar.6] - 2026-12-02
+
+### Changed
+
+- 递增 LYStar Code 发行版本，同步 workspace 包、内部依赖与发行锁文件。
+
 ## [1.5.0-lystar.5] - 2026-12-02
 
 ### Changed
