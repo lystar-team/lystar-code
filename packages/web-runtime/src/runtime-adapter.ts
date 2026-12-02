@@ -3270,14 +3270,21 @@ export class CodingAgentRuntimeAdapter implements RuntimeAdapter {
 		};
 		try {
 			const opened = await openSessionManager();
-			return this.createRestoredRuntime(
-				sessionPath,
-				opened.manager,
-				opened.sessionManagerOpenMs,
-				opened.restoreStartedAt,
-				onUiRequest,
-				options,
-			);
+			// openAsync 已经持有会话写锁；恢复失败时必须归还，否则锁会留在磁盘上，
+			// 独立宿主线程里表现为"下一次打开永远撞锁"。
+			try {
+				return this.createRestoredRuntime(
+					sessionPath,
+					opened.manager,
+					opened.sessionManagerOpenMs,
+					opened.restoreStartedAt,
+					onUiRequest,
+					options,
+				);
+			} catch (restoreError) {
+				opened.manager.dispose();
+				throw restoreError;
+			}
 		} catch (error) {
 			if (!(error instanceof SessionLockedError)) throw error;
 			let handoffError: Error | undefined;
@@ -3286,14 +3293,19 @@ export class CodingAgentRuntimeAdapter implements RuntimeAdapter {
 					if (await requestWebSessionHandoff(this.agentDir, sessionPath)) {
 						try {
 							const opened = await openSessionManager();
-							return this.createRestoredRuntime(
-								sessionPath,
-								opened.manager,
-								opened.sessionManagerOpenMs,
-								opened.restoreStartedAt,
-								onUiRequest,
-								options,
-							);
+							try {
+								return this.createRestoredRuntime(
+									sessionPath,
+									opened.manager,
+									opened.sessionManagerOpenMs,
+									opened.restoreStartedAt,
+									onUiRequest,
+									options,
+								);
+							} catch (restoreError) {
+								opened.manager.dispose();
+								throw restoreError;
+							}
 						} catch (takeoverError) {
 							if (!(takeoverError instanceof SessionLockedError)) throw takeoverError;
 							handoffError = takeoverError;

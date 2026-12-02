@@ -48,6 +48,8 @@ import { ProjectFiles } from "./project-files.ts";
 import { BUILTIN_SLASH_COMMANDS } from "./runtime-adapter.ts";
 import { type RuntimeReadConcurrency, resolveRuntimeReadConcurrency } from "./runtime-read-concurrency.ts";
 import { WebSessionHandoffServer } from "./session-handoff-server.ts";
+import { createSessionHost, type SessionHost } from "./session-host-client.ts";
+import { createHostedSession } from "./session-host-session.ts";
 import {
 	mergeSessionProgress,
 	sessionProgressKey,
@@ -103,6 +105,13 @@ const PROGRESS_BATCH_MS = 50;
 const MAX_PENDING_PROGRESS = 64;
 const MAX_OPERATION_MESSAGE_LENGTH = 16 * 1024;
 const SESSION_HANDOFF_RECONNECT_INTERVAL_MS = 100;
+const HOSTED_SESSION_OPEN_ATTEMPTS = 3;
+const HOSTED_SESSION_OPEN_RETRY_MS = 400;
+/** 会话宿主形态：默认进程内，只有显式设置 PI_WEB_SESSION_HOST=worker 才走独立线程。 */
+function sessionHostMode(): "inline" | "worker" {
+	return process.env.PI_WEB_SESSION_HOST === "worker" ? "worker" : "inline";
+}
+
 const SESSION_HANDOFF_RECONNECT_TIMEOUT_MS = 60_000;
 const SESSION_HANDOFF_LOCAL_FALLBACK_MS = 5_000;
 
@@ -456,6 +465,8 @@ export class WebRuntimeService {
 	private sessionFallbackDelay = SESSION_FILE_FALLBACK_MIN_MS;
 	private readonly contentCleanupTimer: ReturnType<typeof setInterval>;
 	private readonly agentDir: string;
+	/** 会话宿主按 sessionPath 唯一：同一会话不允许两个线程同时持锁。 */
+	private readonly sessionHosts = new Map<string, SessionHost>();
 	private pollingSessions = false;
 
 	constructor(
@@ -4874,9 +4885,11 @@ export class WebRuntimeService {
 				}
 			}
 			const replacement = await measureRuntimePhaseAsync("session.open", { sessionPath }, () =>
-				this.adapter.openSession(sessionPath, onUiRequest, {
-					deferExtensionLifecycle: options.deferExtensionLifecycle === true,
-				}),
+				sessionHostMode() === "worker"
+					? this.openHostedSession(sessionPath, onUiRequest)
+					: this.adapter.openSession(sessionPath, onUiRequest, {
+							deferExtensionLifecycle: options.deferExtensionLifecycle === true,
+						}),
 			);
 			if (
 				this.disposed ||
@@ -5006,6 +5019,40 @@ export class WebRuntimeService {
 		void recovery.catch(() => {});
 	}
 
+	private async openHostedSession(sessionPath: string, onUiRequest: UiRequestHandler): Promise<RuntimeSession> {
+		// 先回收同会话的旧宿主：超时遗留的线程会继续持有会话写锁。
+		const previous = this.sessionHosts.get(sessionPath);
+		if (previous) {
+			this.sessionHosts.delete(sessionPath);
+			await previous.dispose().catch(() => {});
+		}
+		// 上一个宿主可能刚刚被释放，写锁还没落地：撞锁时做有界重试，而不是把请求打回去。
+		for (let attempt = 0; attempt < HOSTED_SESSION_OPEN_ATTEMPTS; attempt++) {
+			const host = createSessionHost({ sessionPath, agentDir: this.agentDir }, onUiRequest);
+			this.sessionHosts.set(sessionPath, host);
+			try {
+				await host.ready;
+			} catch (error) {
+				this.sessionHosts.delete(sessionPath);
+				await host.dispose().catch(() => {});
+				const code = (error as { code?: string }).code;
+				if (code === "session_coordination_unavailable" && attempt + 1 < HOSTED_SESSION_OPEN_ATTEMPTS) {
+					await new Promise((resolve) => setTimeout(resolve, HOSTED_SESSION_OPEN_RETRY_MS));
+					continue;
+				}
+				throw error;
+			}
+			const session = createHostedSession(host);
+			const dispose = session.dispose.bind(session);
+			session.dispose = async () => {
+				if (this.sessionHosts.get(sessionPath) === host) this.sessionHosts.delete(sessionPath);
+				await dispose();
+			};
+			return session;
+		}
+		throw new Error("会话宿主启动失败");
+	}
+
 	private async recoverSessionAfterHandoff(sessionPath: string): Promise<void> {
 		const startedAt = Date.now();
 		const deadline = startedAt + SESSION_HANDOFF_RECONNECT_TIMEOUT_MS;
@@ -5015,13 +5062,14 @@ export class WebRuntimeService {
 			if (writerLocked) observedTuiWriter = true;
 			if (writerLocked || observedTuiWriter || Date.now() - startedAt >= SESSION_HANDOFF_LOCAL_FALLBACK_MS) {
 				try {
-					const replacement = await this.adapter.openSession(
+					const uiRequestHandler = this.createUiRequestHandler(
+						() => this.activeOperationBySession.get(sessionPath) ?? `control:${sessionPath}`,
 						sessionPath,
-						this.createUiRequestHandler(
-							() => this.activeOperationBySession.get(sessionPath) ?? `control:${sessionPath}`,
-							sessionPath,
-						),
 					);
+					const replacement =
+						sessionHostMode() === "worker"
+							? await this.openHostedSession(sessionPath, uiRequestHandler)
+							: await this.adapter.openSession(sessionPath, uiRequestHandler);
 					if (this.disposed || !this.leases.has(sessionPath) || this.runtimes.has(sessionPath)) {
 						await replacement.dispose();
 						return;

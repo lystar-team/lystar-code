@@ -270,13 +270,14 @@ export class RuntimeProtocolClient {
 		id: string,
 		response: { value?: JsonValue; confirmed?: boolean; cancelled?: boolean },
 	): Promise<void> {
+		// 未赋值的字段不能出现在帧里：带上 value: undefined 会让 ClientMessageSchema 校验失败。
 		await this.transport.send(
 			encodeClientMessage({
 				type: "ui_response",
 				id,
-				value: response.value,
-				confirmed: response.confirmed,
-				cancelled: response.cancelled,
+				...(response.value === undefined ? {} : { value: response.value }),
+				...(response.confirmed === undefined ? {} : { confirmed: response.confirmed }),
+				...(response.cancelled === undefined ? {} : { cancelled: response.cancelled }),
 			}),
 		);
 	}
