@@ -171,6 +171,8 @@ interface ExtensionCacheToken {
 
 export function clearExtensionCache(): void {
 	extensionFactoriesByCwd.clear();
+	// 资源重载要能读到扩展文件改动；模块缓存按 mtime 命中，清掉后下一次导入必然重新求值。
+	resetExtensionModuleCache();
 	jitiRuntimePromise = undefined;
 	extensionCacheGeneration++;
 }
@@ -656,9 +658,31 @@ function createExtensionAPI(
 	};
 }
 
+/**
+ * 扩展模块按文件 mtime 缓存求值结果：会话每次打开都会重建资源，若每次都重新求值，
+ * 单个扩展就要 1–2 秒。工厂本身每会话重新调用，会话态仍然隔离。
+ */
+const extensionModuleCache = new Map<string, { mtimeMs: number; factory: ExtensionFactory }>();
+
+export function resetExtensionModuleCache(): void {
+	extensionModuleCache.clear();
+}
+
 async function loadExtensionModule(extensionPath: string, cacheToken?: ExtensionCacheToken) {
 	const cachedFactory = readCachedExtensionFactory(cacheToken, extensionPath);
 	if (cachedFactory) return cachedFactory;
+
+	let mtimeMs: number | undefined;
+	try {
+		mtimeMs = fs.statSync(extensionPath).mtimeMs;
+		const cachedModule = extensionModuleCache.get(extensionPath);
+		if (cachedModule && cachedModule.mtimeMs === mtimeMs) {
+			writeCachedExtensionFactory(cacheToken, extensionPath, cachedModule.factory);
+			return cachedModule.factory;
+		}
+	} catch {
+		// 文件不可读时退回正常求值流程，错误由导入阶段给出。
+	}
 
 	const { instance } = await getJitiRuntime();
 	const module = await instance.import(extensionPath, { default: true });
@@ -667,6 +691,7 @@ async function loadExtensionModule(extensionPath: string, cacheToken?: Extension
 		return undefined;
 	}
 	writeCachedExtensionFactory(cacheToken, extensionPath, factory);
+	if (mtimeMs !== undefined) extensionModuleCache.set(extensionPath, { mtimeMs, factory });
 	return factory;
 }
 

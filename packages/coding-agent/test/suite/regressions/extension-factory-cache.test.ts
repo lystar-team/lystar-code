@@ -88,7 +88,8 @@ describe("extension factory cache", () => {
 		await loadExtensions([extensionPath], cwd);
 		await loadExtensions([extensionPath], cwd);
 
-		expect(state().moduleLoads).toBe(2);
+		// 直接调用不缓存工厂；模块本身按文件求值一次，两次调用各跑一次工厂。
+		expect(state().moduleLoads).toBe(1);
 		expect(state().factoryRuns).toBe(2);
 	});
 
@@ -125,7 +126,8 @@ describe("extension factory cache", () => {
 		await loadExtensionsCached([extensionPath], secondCwd);
 		await loadExtensionsCached([extensionPath], secondCwd);
 
-		expect(state().moduleLoads).toBe(2);
+		// 模块按文件求值一次并跨会话复用；工厂仍按 cwd 缓存、每会话各跑一次。
+		expect(state().moduleLoads).toBe(1);
 		expect(state().factoryRuns).toBe(3);
 	});
 });
