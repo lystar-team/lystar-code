@@ -558,6 +558,10 @@ export class AgentSession {
 	// Retry state
 	private _retryAbortController: AbortController | undefined = undefined;
 	private _retryAttempt = 0;
+	// 上下文用量的缓存键：会话追加或切分支后自动失效。
+	private contextUsageCache:
+		| { leafId: string | null; entryCount: number; model: Model<any>; usage: ContextUsage | undefined }
+		| undefined;
 	/**
 	 * Failed response that the next request repeats, set by auto-retry and overflow recovery. The
 	 * retry is routed with it as `failed`, since the context no longer contains it.
@@ -5457,6 +5461,18 @@ export class AgentSession {
 		const contextWindow = model.contextWindow ?? 0;
 		if (contextWindow <= 0) return undefined;
 
+		// 上下文用量是 entries 与当前模型的纯派生值：会话只追加，叶未变时不必重算整条分支。
+		const leafId = this.sessionManager.getLeafId();
+		const entryCount = this.sessionManager.getEntryCount();
+		const cached = this.contextUsageCache;
+		if (cached && cached.leafId === leafId && cached.entryCount === entryCount && cached.model === model)
+			return cached.usage;
+		const usage = this._computeContextUsage(contextWindow);
+		this.contextUsageCache = { leafId, entryCount, model, usage };
+		return usage;
+	}
+
+	private _computeContextUsage(contextWindow: number): ContextUsage | undefined {
 		// After compaction, the last assistant usage reflects pre-compaction context size.
 		// We can only trust usage from an assistant that responded after the latest compaction.
 		// If no such assistant exists, context token count is unknown until the next LLM response.

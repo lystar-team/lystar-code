@@ -1715,6 +1715,8 @@ export class SessionManager {
 	private labelsById: Map<string, string> = new Map();
 	private labelTimestampsById: Map<string, string> = new Map();
 	private leafId: string | null = null;
+	// 投影是 entries 的纯派生值：会话只追加、分支只改叶指针，叶未变时不必重算整棵树。
+	private projectionCache: { leafId: string | null; entryCount: number; projection: SessionProjection } | undefined;
 	private writerLease:
 		| {
 				sessionPath: string;
@@ -1969,6 +1971,7 @@ export class SessionManager {
 	}
 
 	private _buildIndex(): void {
+		this.projectionCache = undefined;
 		this.byId.clear();
 		this.labelsById.clear();
 		this.labelTimestampsById.clear();
@@ -2484,7 +2487,16 @@ export class SessionManager {
 	 * Uses tree traversal from current leaf.
 	 */
 	buildSessionProjection(): SessionProjection {
-		return buildSessionProjection(this.getEntries(), this.leafId, this.byId);
+		const entryCount = this.byId.size;
+		const cached = this.projectionCache;
+		let projection =
+			cached?.leafId === this.leafId && cached.entryCount === entryCount ? cached.projection : undefined;
+		if (!projection) {
+			projection = buildSessionProjection(this.getEntries(), this.leafId, this.byId);
+			this.projectionCache = { leafId: this.leafId, entryCount, projection };
+		}
+		// 调用方（agent 循环）会向 messages 追加本轮消息，每次给一份新数组。
+		return { ...projection, messages: [...projection.messages] };
 	}
 
 	buildSessionContext(): SessionContext {

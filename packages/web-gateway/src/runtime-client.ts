@@ -141,7 +141,20 @@ function withRuntimeEndpoint(args: readonly string[], endpoint: string): string[
 
 const runtimeStartupPromises = new Map<string, Promise<void>>();
 const ACTIVE_OPERATION_STATUSES = new Set(["accepted", "running", "waiting_for_input"]);
+// 只读命令超时只丢弃这次请求的响应，不断开共享运行时连接：
+// 一次慢读把连接拆掉，会让所有会话同时掉线重连。
+// 目录监听是幂等订阅，重连后会重新登记，同样可以丢弃迟到的响应。
 const ISOLATED_READ_COMMANDS = new Set<Command["command"]>([
+	"session_workspaces",
+	"list_project_files",
+	"watch_project_files",
+	"unwatch_project_files",
+	"read_project_file_chunk",
+	"read_project_image",
+	"read_clipboard_text",
+	"read_clipboard_image",
+	"render_rich_text",
+	"check_for_updates",
 	"list_sessions",
 	"list_project_sessions",
 	"room_list",

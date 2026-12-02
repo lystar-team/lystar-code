@@ -13,7 +13,9 @@ import { formatElapsedDuration } from "./conversation-format";
 
 const SILENCE_NOTICE_MS = 30_000;
 const STATUS_CHECK_INTERVAL_MS = 10_000;
-const STATUS_CHECK_TIMEOUT_MS = 8_000;
+// 运行端忙时读取会排队几十秒：这个探测要和运行时请求的 30 秒上限对齐，
+// 否则真实完成却被当成"状态未知"。
+const STATUS_CHECK_TIMEOUT_MS = 30_000;
 type Execution = NonNullable<WebSessionSnapshot["execution"]>;
 type StatusCheck = { session?: WebSessionSnapshot; receivedAt?: number; clock?: RuntimeClock; error?: string };
 

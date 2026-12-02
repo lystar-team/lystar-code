@@ -17,7 +17,7 @@ import {
 	unlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { readdir } from "node:fs/promises";
+import { readdir, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { type Api, type AuthResult, contentText, type Model } from "@earendil-works/pi-ai";
@@ -734,7 +734,8 @@ async function discoverGitRepositoryRoots(projectRoot: string, rootRepository?: 
 		if (!directory) continue;
 		let canonicalPath: string;
 		try {
-			canonicalPath = realpathSync(directory);
+			// 大工作区里逐目录归并，同步 realpath 会长时间占住事件循环。
+			canonicalPath = await realpath(directory);
 		} catch {
 			assertGitOperationActive();
 			continue;
