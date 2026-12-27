@@ -1,6 +1,11 @@
 # Changelog
 
 ## [Unreleased]
+
+### Changed
+
+- 同步 Pi v1.12.0 离线模型数据，补齐 Google AI Ultra 和通义千问个人套餐中国区模型。
+
 ## [1.12.0] - 2026-12-25
 
 ### Added
