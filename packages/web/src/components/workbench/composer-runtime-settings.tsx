@@ -88,7 +88,8 @@ function ModelPicker({ selected, search, onSearchChange, modelsByProvider, conte
 	const focus = preview && rows.includes(preview) ? preview : selected && rows.includes(selected) ? selected : rows[0];
 	const current = focus === selected;
 	const levels = current ? thinkingLevels : visibleThinkingLevels(focus?.supportedThinkingLevels ?? []);
-	const index = draft ?? levels.indexOf(thinkingLevel);
+	const position = draft ?? Math.max(0, levels.indexOf(thinkingLevel));
+	const index = Math.round(position);
 	const activeWindow = current ? contextWindow : focus?.contextWindows?.[0] ?? focus?.contextWindow;
 	const windows = focus ? [...new Set([...(focus.contextWindows?.length ? focus.contextWindows : [32000, 64000, 128000, 200000, 400000]), focus.contextWindow, activeWindow ?? 0])]
 		.filter((size) => size > 0 && size <= focus.contextWindow).sort((a, b) => a - b) : [];
@@ -101,6 +102,15 @@ function ModelPicker({ selected, search, onSearchChange, modelsByProvider, conte
 		if (pending) return;
 		setPending(true);
 		try { await action(); } finally { setPending(false); setPreview(undefined); setDraft(undefined); }
+	};
+	const commitLevel = (value: number) => {
+		const level = levels[Math.round(value)];
+		if (!level || level === thinkingLevel) {
+			setDraft(undefined);
+			return;
+		}
+		setDraft(Math.round(value));
+		void apply(() => onSelectThinking(level));
 	};
 	const choose = (model: Option) => {
 		if (model !== selected) void apply(() => onSelectModel(model.provider, model.id));
@@ -154,21 +164,30 @@ function ModelPicker({ selected, search, onSearchChange, modelsByProvider, conte
 			{focus.reasoning && levels.length > 0 && <div>
 				<div className="flex justify-between font-medium">思考强度<span className="text-foreground">{current && levels[index] ? levelName(levels[index]) : null}</span></div>
 				{levels.length > 1 && <input type="range" aria-label="思考强度" aria-valuetext={levelName(levels[index] ?? levels[0]!)} disabled={!current || pending}
-					min={0} max={levels.length - 1} value={Math.max(index, 0)} className="model-thinking-range mt-4 w-full cursor-pointer"
-					style={{ background: "linear-gradient(to right, color-mix(in srgb, var(--brand) 50%, white), var(--brand) " + (Math.max(index, 0) * 100 / (levels.length - 1)) + "%, var(--muted) 0)" }}
+					min={0} max={levels.length - 1} step="any" value={position} className="model-thinking-range mt-4 w-full"
+					style={{ background: `linear-gradient(to right, transparent ${position * 100 / (levels.length - 1)}%, var(--muted) 0), linear-gradient(to right, #93c5fd, #609bfa 35%, #8b5cf6 80%, #a855f7)` }}
 					onPointerDown={(event) => event.currentTarget.setPointerCapture(event.pointerId)}
-					onChange={(event) => setDraft(Number(event.currentTarget.value))}
+					onChange={(event) => setDraft(event.currentTarget.valueAsNumber)}
 					onPointerCancel={() => setDraft(undefined)}
-					onPointerUp={(event) => { const level = levels[Number(event.currentTarget.value)]!; if (level !== thinkingLevel) void apply(() => onSelectThinking(level)); else setDraft(undefined); }}
-					onKeyUp={() => { if (draft !== undefined) void apply(() => onSelectThinking(levels[draft]!)); }} />}
+					onPointerUp={(event) => commitLevel(event.currentTarget.valueAsNumber)}
+					onKeyDown={(event) => {
+						const last = levels.length - 1;
+						const keys: Record<string, number> = { ArrowLeft: index - 1, ArrowDown: index - 1, PageDown: index - 1,
+							ArrowRight: index + 1, ArrowUp: index + 1, PageUp: index + 1, Home: 0, End: last };
+						const next = keys[event.key];
+						if (next === undefined) return;
+						event.preventDefault();
+						setDraft(Math.min(last, Math.max(0, next)));
+					}}
+					onKeyUp={() => { if (draft !== undefined) commitLevel(draft); }} />}
 				<div className="mt-2 flex justify-between text-xs text-muted-foreground">{levels.map((level, i) =>
 					<button type="button" disabled={!current || pending} key={level} className={cn("py-1", current && i === index && "font-semibold text-foreground")} onClick={() => void apply(() => onSelectThinking(level))}>{levelName(level)}</button>)}</div>
 			</div>}
 			<div>
 				<div className="mb-3 flex justify-between font-medium">上下文窗口<span className="text-xs font-normal text-muted-foreground">上限 {formatContextTokens(focus.contextWindow)}</span></div>
-				<div className="grid grid-cols-[repeat(auto-fit,minmax(68px,1fr))] gap-1 rounded-xl bg-muted/60 p-1">
+				<div className="flex flex-nowrap gap-1 overflow-x-auto rounded-xl bg-muted/60 p-1">
 					{windows.map((size) => <button type="button" key={size} aria-pressed={size === activeWindow} disabled={!current || pending}
-						className="min-h-8 rounded-lg px-1 text-muted-foreground aria-pressed:bg-foreground/10 aria-pressed:font-medium aria-pressed:text-foreground"
+						className="min-h-8 min-w-max flex-1 whitespace-nowrap rounded-lg px-1 text-muted-foreground aria-pressed:bg-foreground/10 aria-pressed:font-medium aria-pressed:text-foreground"
 						onClick={() => {
 							if (size === activeWindow || (size < usedTokens && !window.confirm("已用上下文超过新窗口，下次请求可能触发压缩。继续切换？"))) return;
 							void apply(() => onSelectModel(focus.provider, focus.id, size));

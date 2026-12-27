@@ -7,6 +7,7 @@ import { hasActiveSessionWork } from "../../state/chat-lifecycle";
 import type { WorkbenchState } from "../../state/workbench-types";
 import { runtimeNow, type RuntimeClock } from "../../state/runtime-clock.ts";
 import type { ToolBatchTool, WebSessionSnapshot } from "../../types";
+import { toolPresentationTitle } from "../ai-elements/tool-presentation";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 import { formatElapsedDuration } from "./conversation-format";
@@ -161,11 +162,22 @@ export function ComposerExecutionStatus({ state, onVisibilityChange }: { state: 
 	const activeTools = execution?.phase === "tool" ? Object.values(state.liveTools).reverse() : [];
 	const wrapper = execution?.toolName === "codemode" || execution?.toolName === "codemode_wait";
 	const liveTool = activeTools.find((tool) => tool.name === execution?.toolName && tool.state === "running");
-	const nestedCall = (wrapper ? [...(liveTool?.codemode?.calls ?? [])] : activeTools.flatMap((tool) => tool.codemode?.calls ?? []))
-		.reverse().find((call) => call.name !== "codemode-store" && call.status === "running" && (wrapper || call.name === execution?.toolName));
-	const currentTool = nestedCall ? toCodemodeToolViewModel(nestedCall) : wrapper ? undefined : liveTool ? toLiveToolViewModel(liveTool)
+	const script = wrapper ? liveTool : activeTools.find((tool) => tool.state === "running" &&
+		(tool.name === "codemode" || tool.name === "codemode_wait") &&
+		tool.codemode?.calls.some((call) => call.id === liveTool?.id));
+	const calls = script?.codemode?.calls.filter((call) => call.name !== "codemode-store") ?? [];
+	const running = calls.filter((call) => call.status === "running");
+	const nestedCall = running.find((call) => call.id === liveTool?.id) ?? running.at(-1);
+	const currentTool = nestedCall ? toCodemodeToolViewModel(nestedCall) : liveTool ? toLiveToolViewModel(liveTool)
 		: execution?.toolName ? { id: execution.toolName, name: execution.toolName, summary: "", state: "input-available" as const } : undefined;
-	const toolLabel = currentTool && currentTool.name !== "codemode-store" ? toolStatusTitle(currentTool) : undefined;
+	const toolLabel = nestedCall && currentTool && ["read", "bash"].includes(nestedCall.name)
+		? toolPresentationTitle(currentTool)
+		: currentTool && currentTool.name !== "codemode-store" ? toolStatusTitle(currentTool) : undefined;
+	const progress = calls.length ? [
+		[running.length, "执行中"], [calls.filter((call) => call.status === "ok").length, "完成"],
+		[calls.filter((call) => call.status === "error").length, "失败"],
+		[calls.filter((call) => call.status === "cancelled").length, "取消"],
+	].filter(([count]) => count).map(([count, status]) => `${count} 项${status}`).join(" · ") : "";
 	const observedAt = checked?.session?.observedAt;
 	const clock = checked?.clock && checked.clock.serverAt > (state.runtimeClock?.serverAt ?? -Infinity)
 		? checked.clock : state.runtimeClock;
@@ -205,6 +217,7 @@ export function ComposerExecutionStatus({ state, onVisibilityChange }: { state: 
 		<div className="flex min-h-8 min-w-0 items-center gap-2 text-sm text-muted-foreground" data-testid="composer-execution-status">
 			<Icon aria-hidden="true" className={`size-4 shrink-0 ${Icon === LoaderCircle ? "animate-spin motion-reduce:animate-none" : ""} ${stale || statusUnknown ? "text-[var(--warning)]" : ""}`} />
 			<span className="min-w-0 truncate" role="status" aria-live="polite" title={label}>{label}</span>
+			{progress && connected && sessionReady && !stopping && !waiting ? <span className="max-w-[48%] truncate text-xs tabular-nums" title={progress}>{progress}</span> : null}
 			{elapsed ? <span className="shrink-0 tabular-nums" aria-label={`${elapsedLabel} ${elapsed}`}>{elapsed}</span> : null}
 			<Tooltip open={detailsOpen} onOpenChange={(open) => {
 				if (!open) clickOpenedRef.current = false;
@@ -242,6 +255,8 @@ export function ComposerExecutionStatus({ state, onVisibilityChange }: { state: 
 					<div className="mb-3 text-sm font-medium">运行状态</div>
 					<div className="space-y-2">
 						<StatusDetail label="当前阶段" value={label} />
+						{progress && <StatusDetail label="脚本调用" value={progress} />}
+						{nestedCall?.progress && <StatusDetail label="最新输出" value={nestedCall.progress.slice(-160)} />}
 						<StatusDetail label={elapsedLabel} value={elapsed ?? "尚未确认"} />
 						<StatusDetail label="最后进展" value={silence ? `${silence}前` : "尚未确认"} />
 						<StatusDetail label="模型最近事件" value={serverNow === undefined || execution?.lastModelEventAt === undefined ? "尚未收到" : `${formatElapsedDuration(Math.max(0, serverNow - execution.lastModelEventAt))}前`} />

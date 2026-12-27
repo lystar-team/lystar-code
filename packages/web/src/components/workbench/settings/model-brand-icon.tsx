@@ -24,7 +24,8 @@ export function ModelBrandIcon({
 			)}
 			aria-hidden="true"
 		>
-			<img src={src} className={cn("object-contain dark:invert", small && !plain ? "size-6" : "size-5")} alt="" />
+			<span className={cn("bg-foreground", small && !plain ? "size-6" : "size-5")}
+				style={{ mask: `url(${src}) center / contain no-repeat` }} />
 		</span>
 	);
 }

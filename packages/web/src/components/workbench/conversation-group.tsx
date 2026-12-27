@@ -30,9 +30,9 @@ export function ConversationGroup({ entry, open, headerRef, headerIndex, padding
 			<CollapsibleTrigger asChild>
 				<button ref={headerRef} data-index={headerIndex} data-conversation-row={entry.key}
 					aria-label={entry.step.title + "，" + (open ? "收起" : "展开")}
-					className={"conversation-activity-row w-full min-w-0 rounded-md text-left transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring " + (open ? "sticky top-0 z-[5] bg-background" : "")}
+					className={"conversation-activity-row agent-step-title w-full min-w-0 rounded-md text-left transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring " + (open ? "sticky top-0 z-[5] bg-background" : "")}
 					data-transcript-resize-anchor type="button">
-					<StatusIcon className={"size-4 shrink-0 " + (entry.step.status === "running" ? "animate-spin text-muted-foreground" : "text-muted-foreground")} />
+					<StatusIcon className={entry.step.status === "running" ? "size-4 shrink-0 animate-spin" : "size-4 shrink-0"} />
 					<span className="min-w-0 flex-1 truncate">{entry.step.title}</span>
 					<AgentStepDuration step={entry.step} clientClockOffsetMs={entry.clientClockOffsetMs} />
 					<ChevronDownIcon className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]/agent-step:rotate-180" />

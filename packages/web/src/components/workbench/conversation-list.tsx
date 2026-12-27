@@ -67,7 +67,8 @@ export function ConversationList({
 	const scroller = useRef<HTMLDivElement>(null);
 	const contentRef = useRef<HTMLDivElement>(null);
 	const followingRef = useRef(following);
-	followingRef.current = following;
+	useLayoutEffect(() => { followingRef.current = following; }, [following]);
+	const lastOffset = useRef(0);
 	const [viewport, setViewport] = useState<{ width: number; height: number }>();
 	useLayoutEffect(() => {
 		const element = scroller.current;
@@ -78,7 +79,7 @@ export function ConversationList({
 	const offsetReadFrame = useRef<number>(undefined);
 	const expansionFrame = useRef<number>(undefined);
 	// 虚拟列表回调保持稳定引用：流式增量只改尾部内容时，每帧重算整份测量的代价不再出现。
-	// 行窗口真正变化（切会话、补更早历史）由下面的布局 effect 显式重新测量。
+	// 补页由引擎按行 key 重建位置，保留已经量过的行高。
 	const rowsRef = useRef(model.rows);
 	rowsRef.current = model.rows;
 	const nodesRef = useRef(model.nodes);
@@ -131,6 +132,7 @@ export function ConversationList({
 			const element = instance.scrollElement;
 			const previousOffset = element?.scrollTop;
 			elementScroll(offset, options, instance);
+			if (element) lastOffset.current = element.scrollTop;
 			if (!element || options.behavior === "smooth" || element.scrollTop !== previousOffset) return;
 			// 未移动的定位不会触发 scroll；提交布局后读回浏览器实际接受的位置。
 			if (offsetReadFrame.current !== undefined) window.cancelAnimationFrame(offsetReadFrame.current);
@@ -143,23 +145,15 @@ export function ConversationList({
 		paddingStart: EDGE_PADDING,
 		paddingEnd: EDGE_PADDING,
 		anchorTo: "end",
-		followOnAppend: following,
-		scrollEndThreshold: following ? BOTTOM_THRESHOLD : -1,
+		// 只保留补页锚定。底部跟随由实际内容高度驱动，不同时追逐估算行高和 DOM 高度。
+		scrollEndThreshold: -1,
 		overscan: 6,
 		useAnimationFrameWithResizeObserver: false,
 		rangeExtractor,
 	});
-	// 回调引用稳定后，行窗口变化（切会话、补更早历史、分支切换）不会再自动重置测量；
-	// 以首行 key 作为窗口身份，变化时显式重新测量。首次挂载沿用已保存的测量，不重排。
+
 	const windowKey = `${sessionKey}\u0000${model.rows[0]?.key ?? ""}`;
-	const measuredWindowKey = useRef<string | undefined>(undefined);
-	useLayoutEffect(() => {
-		if (!viewport) return;
-		if (measuredWindowKey.current === windowKey) return;
-		const first = measuredWindowKey.current === undefined;
-		measuredWindowKey.current = windowKey;
-		if (!first) virtualizer.measure();
-	}, [viewport, virtualizer, windowKey]);
+
 	const active = useRef({ model, onSnapshot, onAtBottom, onAtTop });
 	active.current = { model, onSnapshot, onAtBottom, onAtTop };
 	const lastBottom = useRef<boolean>(undefined);
@@ -180,7 +174,7 @@ export function ConversationList({
 		const offset = virtualizer.scrollOffset ?? 0;
 		const item = virtualizer.getVirtualItemForOffset(offset);
 		active.current.onSnapshot(sessionKey, {
-			atBottom: lastBottom.current ?? false, offset,
+			atBottom: followingRef.current && (lastBottom.current ?? false), offset,
 			anchor: item ? { key: String(item.key), offset: item.start - offset } : undefined,
 			measurements: virtualizer.takeSnapshot(),
 		});
@@ -219,22 +213,28 @@ export function ConversationList({
 		if (!viewport) return;
 		onListRef({
 			cancelScroll,
-			scrollToLatest: () => virtualizer.scrollToEnd(),
+			scrollToLatest: () => { followingRef.current = true; virtualizer.scrollToEnd(); },
 		});
-		if (!initial || initial.atBottom) virtualizer.scrollToEnd();
+		if (followingRef.current && (!initial || initial.atBottom)) virtualizer.scrollToEnd();
 		return () => { savePosition(); onListRef(null); };
 	}, [cancelScroll, initial, onListRef, savePosition, viewport, virtualizer]);
 	useLayoutEffect(() => {
 		const element = contentRef.current;
-		if (!viewport || !element) return;
-		// 分组动画改变实际高度时，行测量未必变化；仍由列表引擎保持底部对齐。
+		const container = scroller.current;
+		if (!viewport || !element || !container) return;
+		// 输出、分组动画和输入框都会改变可视范围。只补实际差值，不启动跨帧追尾。
 		const observer = new ResizeObserver(() => {
-			if (followingRef.current) virtualizer.scrollToEnd();
+			if (followingRef.current) {
+				const end = container.scrollHeight - container.clientHeight;
+				if (end - container.scrollTop > BOTTOM_THRESHOLD) container.scrollTop = end;
+				lastOffset.current = container.scrollTop;
+			}
 			publishPosition();
 		});
 		observer.observe(element);
+		observer.observe(container);
 		return () => observer.disconnect();
-	}, [publishPosition, viewport, virtualizer]);
+	}, [publishPosition, viewport]);
 	const scrolling = virtualizer.isScrolling;
 	const offset = virtualizer.scrollOffset;
 	useLayoutEffect(() => {
@@ -249,10 +249,10 @@ export function ConversationList({
 		onUp, onDown, onCancel: cancelScroll, onExpansion: revealExpansion,
 		onUserPosition: (element, endOffset) => {
 			const atBottom = element.scrollHeight - element.scrollTop - element.clientHeight <= BOTTOM_THRESHOLD;
-			const reachedPreviousEnd = endOffset !== undefined && Math.abs(element.scrollTop - endOffset) <= BOTTOM_THRESHOLD;
-			if (!following && endOffset !== undefined && (atBottom || reachedPreviousEnd)) {
+			// 历史补页和工具输出会让旧的底部坐标变成正文，不能用它恢复跟随。
+			if (!followingRef.current && endOffset !== undefined && atBottom) {
+				followingRef.current = true;
 				onResume();
-				virtualizer.scrollToEnd();
 			}
 			publishPosition();
 		},
@@ -302,6 +302,23 @@ export function ConversationList({
 		return rendered;
 	};
 	return <div {...intent} ref={scroller} tabIndex={0}
+		onScrollCapture={(event) => {
+			if (event.target !== event.currentTarget) return;
+			const element = event.currentTarget;
+			const previous = lastOffset.current;
+			lastOffset.current = element.scrollTop;
+			intent.onScrollCapture?.(event);
+			// 拖动原生滚动条时浏览器可能不派发 pointerdown。引擎写入的位置已在 scrollToFn 记录。
+			const atEnd = element.scrollHeight - element.clientHeight - element.scrollTop <= BOTTOM_THRESHOLD;
+			if (followingRef.current && element.scrollTop < previous && !atEnd) {
+				followingRef.current = false;
+				onPause();
+				onUp();
+			} else if (!followingRef.current && element.scrollTop > previous && atEnd) {
+				followingRef.current = true;
+				onResume();
+			}
+		}}
 		className="conversation-scroll min-w-0 max-w-full overflow-auto overscroll-y-contain"
 		style={{ height: "100%", width: "100%", overflowAnchor: "none" }}>
 		{header ? <div className="pointer-events-none absolute top-0 right-0 left-0 z-10 mx-auto min-w-0 w-full max-w-[var(--conversation-width)] px-5 pt-2 sm:px-10"><div className="pointer-events-auto">{header}</div></div> : null}
