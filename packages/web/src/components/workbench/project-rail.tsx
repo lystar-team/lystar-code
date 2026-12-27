@@ -258,11 +258,11 @@ export const ProjectRail = memo(function ProjectRail({
 		all: { scrollTop: 0, counts: {} }, running: { scrollTop: 0, counts: {} }, completed: { scrollTop: 0, counts: {} },
 	});
 	const focusSequenceRef = useRef(0);
-	const handledFocusRef = useRef<number>();
+	const handledFocusRef = useRef<number>(undefined);
 	const [focusRequest, setFocusRequest] = useState<{ tab: SessionListTab; sessionId?: string; scrollTop: number; id: number }>();
 	const [retainedUnread, setRetainedUnread] = useState<{ sessionId: string; index: number }>();
 	const [markingAllResultsRead, setMarkingAllResultsRead] = useState(false);
-	const pendingNewSessionRef = useRef<{ projectId: string; knownIds: Set<string> }>();
+	const pendingNewSessionRef = useRef<{ projectId: string; knownIds: Set<string> }>(undefined);
 	const changeSessionTab = useCallback((tab: SessionListTab, sessionId?: string) => {
 		if (tab === sessionTab && !sessionId) return;
 		tabViewsRef.current[sessionTab] = { scrollTop: sessionViewportRef.current?.scrollTop ?? 0, counts: sessionVisibleCounts };
@@ -272,7 +272,7 @@ export const ProjectRail = memo(function ProjectRail({
 		setFocusRequest({ tab, sessionId: sessionId ?? state.sessionId, scrollTop: view.scrollTop, id: ++focusSequenceRef.current });
 	}, [sessionTab, sessionVisibleCounts, state.sessionId]);
 	const sessionViewportRef = useRef<HTMLDivElement>(null);
-	const draggedSessionRef = useRef<SessionDrag>();
+	const draggedSessionRef = useRef<SessionDrag>(undefined);
 	draggedSessionRef.current = draggedSession;
 	const selectedSession = currentProject?.sessions.find((session) => session.id === state.sessionId);
 	const selectedSessionActivity = selectedSession && isSessionRunning(selectedSession)

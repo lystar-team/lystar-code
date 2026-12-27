@@ -158,7 +158,12 @@ import type {
 	ThinkingLevel,
 	TranscriptItem,
 } from "@lystar/code-web-protocol";
-import { apiKeyCharacterError, RUNTIME_MAX_FRAME_LENGTH, RUNTIME_PROTOCOL_VERSION } from "@lystar/code-web-protocol";
+import {
+	apiKeyCharacterError,
+	CHANGELOG_MAX_LINES,
+	RUNTIME_MAX_FRAME_LENGTH,
+	RUNTIME_PROTOCOL_VERSION,
+} from "@lystar/code-web-protocol";
 import { createAgentCreationTool } from "./agent-creation-tool.ts";
 import {
 	AGENT_STEP_CUSTOM_TYPE,
@@ -1102,23 +1107,24 @@ function createUiContext(onUiRequest: UiRequestHandler, onNotify?: ExtensionUICo
 		title: string,
 		payload: JsonValue,
 		timeoutMs?: number,
+		signal?: AbortSignal,
 	): Promise<Awaited<ReturnType<UiRequestHandler>>> => {
-		return onUiRequest({ id: randomUUID(), kind, title, payload, timeoutMs });
+		return onUiRequest({ id: randomUUID(), kind, title, payload, timeoutMs, signal });
 	};
 	return {
 		select: async (title, options, opts) => {
 			if (opts?.signal?.aborted) return undefined;
-			const result = await request("select", title, { options }, opts?.timeout);
+			const result = await request("select", title, { options }, opts?.timeout, opts?.signal);
 			return result.cancelled ? undefined : typeof result.value === "string" ? result.value : undefined;
 		},
 		confirm: async (title, message, opts) => {
 			if (opts?.signal?.aborted) return false;
-			const result = await request("confirm", title, { message }, opts?.timeout);
+			const result = await request("confirm", title, { message }, opts?.timeout, opts?.signal);
 			return result.cancelled ? false : result.confirmed === true;
 		},
 		input: async (title, placeholder, opts) => {
 			if (opts?.signal?.aborted) return undefined;
-			const result = await request("input", title, { placeholder: placeholder ?? "" }, opts?.timeout);
+			const result = await request("input", title, { placeholder: placeholder ?? "" }, opts?.timeout, opts?.signal);
 			return result.cancelled ? undefined : typeof result.value === "string" ? result.value : undefined;
 		},
 		notify: (message, type = "info") => {
@@ -1203,7 +1209,10 @@ function modelSummary(
 	model: Model<Api>,
 ): ModelSummary {
 	const modelConfig = config.getProvider(model.provider);
-	const configuredModel = modelConfig?.models?.find((candidate) => candidate.id === model.id);
+	const configuredModel = modelConfig?.models?.find(
+		(candidate): candidate is Extract<ModelsJsonModel, { type?: "chat" }> =>
+			(candidate.type === undefined || candidate.type === "chat") && candidate.id === model.id,
+	);
 	const override = modelConfig?.modelOverrides?.[model.id];
 	const metadata = runtime.getModelMetadata(model.provider, model.id);
 	const capabilitiesPending = Boolean(
@@ -1427,7 +1436,7 @@ function modelDefinitionFromCatalog(
 	baseUrl: string,
 	override: DiscoveredProviderModel = { id: model.id },
 	api: string = model.api,
-): ModelsJsonModel {
+): Extract<ModelsJsonModel, { type?: "chat" }> {
 	return {
 		id: override.id,
 		name: override.name ?? model.name,
@@ -1439,7 +1448,7 @@ function modelDefinitionFromCatalog(
 		cost: model.cost,
 		contextWindow: override.contextWindow ?? model.contextWindow,
 		maxTokens: override.maxTokens ?? model.maxTokens,
-		...(api === model.api && model.compat ? { compat: model.compat as ModelsJsonModel["compat"] } : {}),
+		...(api === model.api && model.compat ? { compat: model.compat as ModelsJsonModelOverride["compat"] } : {}),
 	};
 }
 
@@ -2724,6 +2733,7 @@ class CoreRuntimeSession implements RuntimeSession {
 		const companion = this.companion;
 		this.companion = undefined;
 		this.externalClientCount = 0;
+		this.listeners.clear();
 		await companion?.dispose();
 		await this.runtime.dispose();
 	}
@@ -3179,7 +3189,13 @@ export class CodingAgentRuntimeAdapter implements RuntimeAdapter {
 	private sessionReadIndex?: SessionReadIndex;
 	private readonly sessionListPromises = new Map<string, Promise<SessionSummaryBase[]>>();
 	private readonly gitRepositoryRootsCache = new Map<string, { rootRepository?: string; repositoryRoots: string[] }>();
-	private readonly nodeToolchain = probeUserNodeToolchain();
+	private cachedNodeToolchain?: ReturnType<typeof probeUserNodeToolchain>;
+
+	private get nodeToolchain() {
+		// 会话宿主不需要关于页的诊断信息；避免每次开会话都同步启动 node 和 npm。
+		this.cachedNodeToolchain ??= probeUserNodeToolchain();
+		return this.cachedNodeToolchain;
+	}
 	private readonly stepControllers = new WeakMap<AgentSessionRuntime, AgentStepController>();
 	private modelRuntimePromise?: Promise<ModelRuntime>;
 	private initialRuntime?: AgentSessionRuntime;
@@ -3259,60 +3275,44 @@ export class CodingAgentRuntimeAdapter implements RuntimeAdapter {
 			await migrateLegacyWebAttachments(initialRuntime.session.sessionManager).catch(() => false);
 			return this.wrapRuntime(initialRuntime, onUiRequest);
 		}
-		const openSessionManager = async () => {
+		const restore = async () => {
 			const startedAt = performance.now();
-			const manager = await SessionManager.openAsync(sessionPath);
-			return {
-				manager,
-				sessionManagerOpenMs: Math.round(performance.now() - startedAt),
-				restoreStartedAt: startedAt,
-			};
-		};
-		try {
-			const opened = await openSessionManager();
-			// openAsync 已经持有会话写锁；恢复失败时必须归还，否则锁会留在磁盘上，
-			// 独立宿主线程里表现为"下一次打开永远撞锁"。
+			// Web 会话可能位于自定义 agentDir；后续分支仍写回所打开的会话目录。
+			const manager = await SessionManager.openAsync(sessionPath, dirname(sessionPath));
 			try {
-				return this.createRestoredRuntime(
+				return await this.createRestoredRuntime(
 					sessionPath,
-					opened.manager,
-					opened.sessionManagerOpenMs,
-					opened.restoreStartedAt,
+					manager,
+					Math.round(performance.now() - startedAt),
+					startedAt,
 					onUiRequest,
 					options,
 				);
-			} catch (restoreError) {
-				opened.manager.dispose();
-				throw restoreError;
+			} catch (error) {
+				// openAsync 已拿到写锁，异步恢复失败也必须释放。
+				manager.dispose();
+				throw error;
 			}
+		};
+		try {
+			return await restore();
 		} catch (error) {
 			if (!(error instanceof SessionLockedError)) throw error;
 			let handoffError: Error | undefined;
 			if (this.preferSessionOwnership) {
+				let handedOff = false;
 				try {
-					if (await requestWebSessionHandoff(this.agentDir, sessionPath)) {
-						try {
-							const opened = await openSessionManager();
-							try {
-								return this.createRestoredRuntime(
-									sessionPath,
-									opened.manager,
-									opened.sessionManagerOpenMs,
-									opened.restoreStartedAt,
-									onUiRequest,
-									options,
-								);
-							} catch (restoreError) {
-								opened.manager.dispose();
-								throw restoreError;
-							}
-						} catch (takeoverError) {
-							if (!(takeoverError instanceof SessionLockedError)) throw takeoverError;
-							handoffError = takeoverError;
-						}
-					}
+					handedOff = await requestWebSessionHandoff(this.agentDir, sessionPath);
 				} catch (takeoverError) {
 					handoffError = takeoverError instanceof Error ? takeoverError : new Error(String(takeoverError));
+				}
+				if (handedOff) {
+					try {
+						return await restore();
+					} catch (takeoverError) {
+						if (!(takeoverError instanceof SessionLockedError)) throw takeoverError;
+						handoffError = takeoverError;
+					}
 				}
 			}
 			try {
@@ -4054,7 +4054,7 @@ export class CodingAgentRuntimeAdapter implements RuntimeAdapter {
 					? { samplingParamsByThinkingLevel: previous.samplingParamsByThinkingLevel }
 					: {}),
 				...(previous.headers ? { headers: previous.headers } : {}),
-				...(previous.compat ? { compat: previous.compat as ModelsJsonModel["compat"] } : {}),
+				...(previous.compat ? { compat: previous.compat as ModelsJsonModelOverride["compat"] } : {}),
 				contextWindow: input.contextWindow ?? previous.contextWindow,
 				maxTokens: input.maxTokens ?? previous.maxTokens,
 			});
@@ -4094,7 +4094,7 @@ export class CodingAgentRuntimeAdapter implements RuntimeAdapter {
 					: existing?.maxTokens
 						? { maxTokens: existing.maxTokens }
 						: {}),
-				...(existing?.compat ? { compat: existing.compat as ModelsJsonModel["compat"] } : {}),
+				...(existing?.compat ? { compat: existing.compat as ModelsJsonModelOverride["compat"] } : {}),
 			});
 		}
 		await runtime.refresh({ allowNetwork: false, providers: [input.provider] });
@@ -4195,12 +4195,12 @@ export class CodingAgentRuntimeAdapter implements RuntimeAdapter {
 					: undefined;
 			const thinkingLevelMap = {
 				...(sourceDefinition.thinkingLevelMap ?? {}),
-				...(existing?.thinkingLevelMap ?? {}),
+				...(existing && "thinkingLevelMap" in existing ? existing.thinkingLevelMap : {}),
 				...(metadata?.thinkingLevelMap ?? {}),
 			};
 			const compat = {
 				...(sourceDefinition.compat ?? {}),
-				...(existing?.compat ?? {}),
+				...(existing && "compat" in existing ? existing.compat : {}),
 			};
 			return [
 				{
@@ -4216,7 +4216,7 @@ export class CodingAgentRuntimeAdapter implements RuntimeAdapter {
 					...(metadata?.maxTokens === undefined ? {} : { maxTokens: metadata.maxTokens }),
 					...(cost === undefined ? {} : { cost }),
 					...(Object.keys(thinkingLevelMap).length === 0 ? {} : { thinkingLevelMap }),
-					...(Object.keys(compat).length === 0 ? {} : { compat: compat as ModelsJsonModel["compat"] }),
+					...(Object.keys(compat).length === 0 ? {} : { compat: compat as ModelsJsonModelOverride["compat"] }),
 				},
 			];
 		});
@@ -4576,7 +4576,7 @@ export class CodingAgentRuntimeAdapter implements RuntimeAdapter {
 			themeName: settings.getTheme(),
 			mermaidMode: settings.getMermaidRenderingMode(),
 			showCodeBlockFences: settings.getShowMarkdownCodeBlockFences(),
-			maxLines: 15_000,
+			maxLines: CHANGELOG_MAX_LINES,
 			maxBytes: 2 * 1024 * 1024,
 		});
 	}

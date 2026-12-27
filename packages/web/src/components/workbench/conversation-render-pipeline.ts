@@ -1,7 +1,7 @@
 import { toLiveToolViewModel } from "../../adapters/live-tool-view-model.ts";
 import { committedToolCallIds } from "../../state/chat-lifecycle.ts";
 import type { WorkbenchState } from "../../state/use-workbench";
-import { approximateValueBytes } from "../../state/workbench-session-cache.ts";
+import { approximateValueBytes, SESSION_DETAIL_CACHE_LIMIT } from "../../state/workbench-session-cache.ts";
 import type { ToolBatchTool } from "../ai-elements/tool-batch";
 import {
 	buildConversationRenderItems,
@@ -12,7 +12,7 @@ import {
 	type ToolIndex,
 } from "./conversation-render-model";
 
-export const CONVERSATION_RENDER_CACHE_LIMIT = 8;
+export const CONVERSATION_RENDER_CACHE_LIMIT = SESSION_DETAIL_CACHE_LIMIT;
 // 与 sessionDetail 缓存同量级的内存预算；渲染条目派生自语料，超限时只保留最近会话。
 export const CONVERSATION_RENDER_CACHE_BYTES_LIMIT = 24 * 1024 * 1024;
 
@@ -149,7 +149,7 @@ export function pruneConversationRenderCache(
 	retainedSessionIds: Iterable<string>,
 ): void {
 	const retained = retainedSessionIds instanceof Set ? retainedSessionIds : new Set(retainedSessionIds);
-	for (const sessionId of [...cache.keys()]) {
+	for (const sessionId of cache.keys()) {
 		if (!retained.has(sessionId)) cache.delete(sessionId);
 	}
 }
@@ -221,6 +221,11 @@ export class ConversationRenderPipeline {
 			// 直播字节缓存属于上一个会话，直接清空；下次非命中重估时只遍历当前直播尾部。
 			this.liveBytesCache.clear();
 			return { toolIndex: cached.toolIndex, renderItems: cached.renderItems };
+		}
+		// 切回时若只变了流式尾部，先取回该会话的历史，让 resolveHistory 校验并复用它。
+		if (this.history?.sessionId !== input.sessionId) {
+			this.history = cached ? historyFromCacheEntry(cached, input.sessionId) : undefined;
+			this.liveBytesCache.clear();
 		}
 		const history = this.resolveHistory(input);
 		const computedRenderItems = buildConversationRenderItems(

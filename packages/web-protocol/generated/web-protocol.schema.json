@@ -22737,7 +22737,7 @@
             "type": "string",
             "maxLength": 1048576
           },
-          "maxItems": 15000
+          "maxItems": 20000
         },
         "contentHash": {
           "type": "string",

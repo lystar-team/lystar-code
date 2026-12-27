@@ -1,6 +1,31 @@
+import type { ReactNode } from "react";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { useInteractiveUiData } from "./context";
+
+export function SelectableRow({ label, checked, onToggle, children }: {
+	label: string;
+	checked: boolean;
+	onToggle: () => void;
+	children: ReactNode;
+}) {
+	return (
+		<tr
+			className={checked ? "cursor-pointer bg-primary/10" : "cursor-pointer hover:bg-muted/40"}
+			onClick={(event) => {
+				event.stopPropagation();
+				// 原生复选框由 onChange 处理，拖选表格文字时不改变勾选状态。
+				if (event.target instanceof HTMLInputElement || event.currentTarget.ownerDocument.getSelection()?.type === "Range") return;
+				onToggle();
+			}}
+		>
+			<td className="p-3 align-top">
+				<input type="checkbox" className="size-5 cursor-pointer accent-primary" aria-label={"选择" + label} checked={checked} onChange={onToggle} />
+			</td>
+			{children}
+		</tr>
+	);
+}
 
 export function InteractiveUiDataTable({ tableId }: { tableId: string }) {
 	const { snapshot, view, setTableSearch, toggleTableRow } = useInteractiveUiData();
@@ -57,22 +82,18 @@ export function InteractiveUiDataTable({ tableId }: { tableId: string }) {
 					</thead>
 					<tbody className="divide-y divide-border">
 						{rows.map((row) => (
-							<tr key={row.id} className={selected.includes(row.id) ? "bg-primary/5" : undefined}>
-								<td className="p-3 align-top">
-									<input
-										type="checkbox"
-										className="size-4 accent-primary"
-										aria-label={"选择" + String(row.cells[table.columns[0]!.key])}
-										checked={selected.includes(row.id)}
-										onChange={() => toggleTableRow(tableId, row.id)}
-									/>
-								</td>
+							<SelectableRow
+								key={row.id}
+								label={String(row.cells[table.columns[0]!.key])}
+								checked={selected.includes(row.id)}
+								onToggle={() => toggleTableRow(tableId, row.id)}
+							>
 								{table.columns.map((column) => (
 									<td key={column.key} className="min-w-24 max-w-80 whitespace-pre-wrap break-words p-3 align-top tabular-nums">
 										{row.cells[column.key] === null ? "—" : String(row.cells[column.key])}
 									</td>
 								))}
-							</tr>
+							</SelectableRow>
 						))}
 					</tbody>
 				</table>

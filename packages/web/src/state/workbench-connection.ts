@@ -30,10 +30,10 @@ export function useWorkbenchConnection({
 	updateState, handleEvent, restoreSelectedSessionSubscription, settleSessionSubscriptionWaiters,
 }: WorkbenchConnectionContext) {
 	const generationRef = useRef(0);
-	const retryTimerRef = useRef<number>();
-	const checkTimerRef = useRef<number>();
-	const openTimerRef = useRef<number>();
-	const recoveryRef = useRef<Recovery>();
+	const retryTimerRef = useRef<number>(undefined);
+	const checkTimerRef = useRef<number>(undefined);
+	const openTimerRef = useRef<number>(undefined);
+	const recoveryRef = useRef<Recovery>(undefined);
 	const resumeRef = useRef<() => void>(() => {});
 	const connectRef = useRef<() => void>(() => {});
 

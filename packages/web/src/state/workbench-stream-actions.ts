@@ -54,7 +54,7 @@ import {
 	updateSessionSummaryName,
 } from "./workbench-state.ts";
 import {
-	approximateValueBytes,
+
 	cacheSessionEvent,
 	invalidateCachedSessionSubscription,
 	type CachedSessionDetail,
@@ -159,7 +159,7 @@ export function useWorkbenchStreamActions({
 	handledNotifyIdsRef,
 }: WorkbenchStreamActionsContext) {
 	const gapRecoveryRef = useRef(new Map<string, Promise<unknown>>());
-	const lastSubscriptionAckRef = useRef<{ sessionId: string; socket?: WebSocket; selection: number; seq: number; gap: boolean }>();
+	const lastSubscriptionAckRef = useRef<{ sessionId: string; socket?: WebSocket; selection: number; seq: number; gap: boolean }>(undefined);
 	const scheduleTranscriptRefresh = useCallback(
 		(sessionId = stateRef.current.sessionId) => {
 			if (!sessionId) return;
@@ -933,7 +933,7 @@ export function useWorkbenchStreamActions({
 		const events = cached.pendingEvents;
 		cached.pendingEvents = [];
 		cached.subscription = undefined;
-		cached.bytes = approximateValueBytes(cached.detail);
+		cached.bytes = cached.detailBytes;
 		updateState((value) => ({ ...value, lease: cached.detail.lease, readOnly: false, statusText: cached.detail.statusText }));
 		for (const event of events) handleEvent(event);
 		flushPendingTextProgress();

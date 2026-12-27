@@ -17,6 +17,7 @@ import type {
   ComponentProps,
   FormEvent,
   FormEventHandler,
+  InputEventHandler,
   HTMLAttributes,
   KeyboardEventHandler,
   PropsWithChildren,
@@ -1076,7 +1077,7 @@ export const PromptInputTextarea = forwardRef<
     return () => observer.disconnect();
   }, [resizeTextarea]);
 
-  const handleInput: FormEventHandler<HTMLTextAreaElement> = useCallback(
+  const handleInput: InputEventHandler<HTMLTextAreaElement> = useCallback(
     (event) => {
       resizeTextarea();
       onInput?.(event);

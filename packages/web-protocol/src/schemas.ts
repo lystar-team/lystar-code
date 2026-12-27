@@ -1681,8 +1681,9 @@ export const RenderRichTextResultSchema = StrictObject({
 });
 export type RenderRichTextResult = Static<typeof RenderRichTextResultSchema>;
 
+export const CHANGELOG_MAX_LINES = 20_000;
 export const ChangelogResultSchema = StrictObject({
-	lines: Type.Array(Type.String({ maxLength: 1024 * 1024 }), { maxItems: 15_000 }),
+	lines: Type.Array(Type.String({ maxLength: 1024 * 1024 }), { maxItems: CHANGELOG_MAX_LINES }),
 	contentHash: Id,
 });
 export type ChangelogResult = Static<typeof ChangelogResultSchema>;

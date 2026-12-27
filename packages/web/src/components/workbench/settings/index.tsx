@@ -47,7 +47,7 @@ const DiagnosticsSettings = lazy(() =>
 export function SettingsDialog({ state, actions }: { state: WorkbenchState; actions: WorkbenchActions }) {
 	const [query, setQuery] = useState("");
 	const [isMobile, setIsMobile] = useState(false);
-	const leaveGuard = useRef<AgentLeaveGuard>();
+	const leaveGuard = useRef<AgentLeaveGuard>(undefined);
 	const onLeaveGuardChange = useCallback((guard: AgentLeaveGuard | undefined) => { leaveGuard.current = guard; }, []);
 	const requestLeave = (next: () => void) => { if (leaveGuard.current) leaveGuard.current(next); else next(); };
 	const appInstall = useAppInstall();

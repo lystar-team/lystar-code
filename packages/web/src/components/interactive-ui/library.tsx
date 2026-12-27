@@ -1,6 +1,6 @@
 import { createLibrary, defineComponent, useRenderNode, useStateField } from "@openuidev/react-lang";
 import { interactiveUiDefinitions } from "@lystar/code-web-protocol/interactive-ui-library";
-import { InteractiveUiDataTable } from "./data-table";
+import { InteractiveUiDataTable, SelectableRow } from "./data-table";
 import { useInteractiveUiData } from "./context";
 import { CheckCircle2, Circle, LoaderCircle, XCircle } from "lucide-react";
 import { Button } from "../ui/button";
@@ -91,16 +91,7 @@ const ResultsTable = defineComponent({
 							{rows.map((row) => {
 								const Icon = icons[row.state];
 								return (
-									<tr key={row.id} className={view.selected.includes(row.id) ? "bg-primary/5" : undefined}>
-										<td className="p-3 align-top">
-											<input
-												type="checkbox"
-												className="size-4 accent-primary"
-												aria-label={`选择${row.label}`}
-												checked={view.selected.includes(row.id)}
-												onChange={() => toggle(row.id)}
-											/>
-										</td>
+									<SelectableRow key={row.id} label={row.label} checked={view.selected.includes(row.id)} onToggle={() => toggle(row.id)}>
 										<th scope="row" className="min-w-24 p-3 align-top font-medium">
 											{row.label}
 										</th>
@@ -118,7 +109,7 @@ const ResultsTable = defineComponent({
 										<td className="min-w-40 max-w-80 whitespace-pre-wrap break-words p-3 align-top text-xs leading-5 text-muted-foreground">
 											{row.detail}
 										</td>
-									</tr>
+									</SelectableRow>
 								);
 							})}
 						</tbody>

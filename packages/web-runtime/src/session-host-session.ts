@@ -22,7 +22,7 @@ export function createHostedSession(host: SessionHost): RuntimeSession {
 	const session: RuntimeSession = {
 		sessionPath: host.sessionPath,
 		isConnected: () => host.isConnected(),
-		ownsSessionWriter: () => true,
+		ownsSessionWriter: () => host.ownsSessionWriter(),
 		getReadState: () => host.getSnapshot("available"),
 		getSnapshot: (writeAccess: SessionStateSnapshot["writeAccess"]) => host.getSnapshot(writeAccess),
 		// 异步读取：service 会优先取 *Async 变体。
@@ -36,6 +36,9 @@ export function createHostedSession(host: SessionHost): RuntimeSession {
 		getLastAssistantTextAsync: () => call<string | undefined>("getLastAssistantText"),
 		// 命令：一次性 RPC。
 		prompt: (text, images, queueId) => call<void>("prompt", text, images, queueId),
+		promptWithOrigin: (text, images, options) => call("promptWithOrigin", text, images, options),
+		getTurnResultAsync: (turnId) => call("getTurnResultAsync", turnId),
+		activateExtensionLifecycle: () => call<void>("activateExtensionLifecycle"),
 		steer: (text, images, queueId) => call<void>("steer", text, images, queueId),
 		followUp: (text, images, queueId) => call<void>("followUp", text, images, queueId),
 		abort: () => call<void>("abort"),

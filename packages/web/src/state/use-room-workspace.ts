@@ -100,7 +100,7 @@ export function useRoomWorkspace({
 	const [roomsLoading, setRoomsLoading] = useState(false);
 	const [roomsError, setRoomsError] = useState<string>();
 	const [selectedRoomKey, setSelectedRoomKey] = useState<string>();
-	const selectedRoomKeyRef = useRef<string>();
+	const selectedRoomKeyRef = useRef<string>(undefined);
 	const [selectedRoom, setSelectedRoom] = useState<WebRoomSummary>();
 	const [selectedRoomProjectId, setSelectedRoomProjectId] = useState<string>();
 	const [selectedRoomSessionId, setSelectedRoomSessionId] = useState<string>();
@@ -116,8 +116,8 @@ export function useRoomWorkspace({
 	const [agentProfilesLoading, setAgentProfilesLoading] = useState(false);
 	const roomMessagesRef = useRef<WebRoomMessage[]>([]);
 	roomMessagesRef.current = selectedRoomMessages;
-	const readyRoomKeyRef = useRef<string>();
-	const skipImmediateRoomPollRef = useRef<string>();
+	const readyRoomKeyRef = useRef<string>(undefined);
+	const skipImmediateRoomPollRef = useRef<string>(undefined);
 	const refreshRoomTasksRef = useRef<() => Promise<void>>(async () => {});
 	const roomTaskRequestRef = useRef(0);
 	const roomsRequestIdRef = useRef(0);

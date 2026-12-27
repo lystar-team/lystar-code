@@ -218,7 +218,7 @@ export function ResourceImageViewer({ items, open, initialIndex = 0, onOpenChang
 	const [copiedPrompt, setCopiedPrompt] = useState(false);
 	const transformRef = useRef(transform);
 	const pointersRef = useRef(new Map<number, ImagePoint>());
-	const gestureRef = useRef<ImageGesture>();
+	const gestureRef = useRef<ImageGesture>(undefined);
 	const current = items[index];
 	const resetView = useCallback(() => {
 		const nextTransform = { zoom: 1, pan: { x: 0, y: 0 } };

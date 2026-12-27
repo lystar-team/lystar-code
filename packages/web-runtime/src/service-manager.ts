@@ -1,6 +1,15 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+	copyFileSync,
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { homedir, tmpdir, userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { flushServiceEventLog, logWebServiceEvent } from "./service-event-log.ts";
@@ -536,8 +545,22 @@ export function getWebServiceStatus(spec: WebServiceSpec): WebServiceStatus {
 	};
 }
 
+// 所有 Runtime 共用一个工具预算，防止多个会话各自未超限、合计却耗尽内存。
+const toolSlice = "lystartools.slice";
+const toolSliceUnit = [
+	"[Unit]",
+	"Description=LYStar development tools",
+	"",
+	"[Slice]",
+	"MemoryHigh=40%",
+	"MemoryMax=50%",
+	"CPUWeight=50",
+	"",
+].join("\n");
+
 function installLinux(spec: WebServiceSpec): void {
 	const unitPath = systemdUnitPath(spec);
+	if (spec.kind === "runtime") writeAtomic(join(dirname(unitPath), toolSlice), toolSliceUnit);
 	writeAtomic(unitPath, makeSystemdUnit(spec));
 	const reload = run("systemctl", ["--user", "daemon-reload"]);
 	if (!reload.ok) throw new Error(`无法刷新 systemd 用户服务：${reload.stderr || reload.stdout}`);
@@ -831,7 +854,16 @@ export function removeWebService(spec: WebServiceSpec): void {
 		logWebServiceEvent("service", "service_removed", { kind: spec.kind, profile: spec.profile ?? "default" });
 	if (process.platform === "linux") {
 		run("systemctl", ["--user", "disable", "--now", webServiceUnitName(spec.kind, spec.profile)]);
-		rmSync(systemdUnitPath(spec), { force: true });
+		const unitPath = systemdUnitPath(spec);
+		rmSync(unitPath, { force: true });
+		if (spec.kind === "runtime" && existsSync(dirname(unitPath))) {
+			const remaining = readdirSync(dirname(unitPath)).some((name) =>
+				/^lystar-web-runtime(?:-.*)?\.service$/.test(name),
+			);
+			const slicePath = join(dirname(unitPath), toolSlice);
+			if (!remaining && existsSync(slicePath) && readFileSync(slicePath, "utf8") === toolSliceUnit)
+				rmSync(slicePath, { force: true });
+		}
 		run("systemctl", ["--user", "daemon-reload"]);
 		removed();
 		return;

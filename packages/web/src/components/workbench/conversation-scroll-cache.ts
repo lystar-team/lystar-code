@@ -1,4 +1,5 @@
 import type { VirtualItem } from "@tanstack/react-virtual";
+import { SESSION_DETAIL_CACHE_LIMIT } from "../../state/workbench-session-cache";
 
 export type ConversationScrollAnchor = { key: string; offset: number };
 
@@ -14,7 +15,7 @@ export class ConversationScrollCache {
 	private readonly entries = new Map<string, ConversationScrollSnapshot>();
 	private readonly limit: number;
 
-	constructor(limit = 8) {
+	constructor(limit = SESSION_DETAIL_CACHE_LIMIT) {
 		this.limit = limit;
 	}
 

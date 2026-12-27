@@ -26,9 +26,9 @@ export function MonacoMarkdownEditor({
 	value,
 }: MonacoMarkdownEditorProps) {
 	const containerRef = useRef<HTMLDivElement>(null);
-	const editorRef = useRef<Monaco.editor.IStandaloneCodeEditor>();
-	const modelRef = useRef<Monaco.editor.ITextModel>();
-	const monacoRef = useRef<typeof Monaco>();
+	const editorRef = useRef<Monaco.editor.IStandaloneCodeEditor>(undefined);
+	const modelRef = useRef<Monaco.editor.ITextModel>(undefined);
+	const monacoRef = useRef<typeof Monaco>(undefined);
 	const onChangeRef = useRef(onChange);
 	const onSaveRef = useRef(onSave);
 	const valueRef = useRef(value);

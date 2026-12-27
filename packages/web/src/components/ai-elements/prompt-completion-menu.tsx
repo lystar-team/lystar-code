@@ -21,7 +21,7 @@ type CompletionContextValue = {
 	moveSelection: (direction: 1 | -1) => void;
 	setSelectedIndex: (index: number) => void;
 	close: () => void;
-	textareaRef: RefObject<HTMLTextAreaElement>;
+	textareaRef: RefObject<HTMLTextAreaElement | null>;
 	handleKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
 	setCursor: (cursor: number) => void;
 	trigger: "@" | "$" | "/" | undefined;
@@ -165,7 +165,7 @@ function PromptTokenOverlay({
 }: {
 	text: string;
 	className?: string;
-	overlayRef: RefObject<HTMLDivElement>;
+	overlayRef: RefObject<HTMLDivElement | null>;
 	validTokens: ReadonlySet<string>;
 }) {
 	return (

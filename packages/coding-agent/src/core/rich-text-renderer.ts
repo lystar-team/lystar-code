@@ -8,7 +8,7 @@ import type { MermaidRenderingMode } from "./settings-manager.ts";
 
 const MAX_LINES = 5_000;
 const MAX_BYTES = 1024 * 1024;
-const HARD_MAX_LINES = 15_000;
+const HARD_MAX_LINES = 20_000;
 const HARD_MAX_BYTES = 2 * 1024 * 1024;
 
 export type RichTextMessageType = "user" | "assistant" | "custom" | "summary";

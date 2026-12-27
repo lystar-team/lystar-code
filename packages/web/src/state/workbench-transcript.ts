@@ -169,7 +169,7 @@ export function useWorkbenchTranscript({
 	state, stateRef, selectionRef, transcriptRequestRef, transcriptReadsRef,
 	readSelectedSession, updateState, transitionState,
 }: TranscriptContext) {
-	const prefetched = useRef<{ key: string; page: Promise<TranscriptResponse | undefined> }>();
+	const prefetched = useRef<{ key: string; page: Promise<TranscriptResponse | undefined> }>(undefined);
 	const readPage = useCallback((sessionId: string, cursor?: string) => {
 		const key = JSON.stringify([selectionRef.current, sessionId, cursor, stateRef.current.transcriptGeneration]);
 		if (prefetched.current?.key === key) {

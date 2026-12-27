@@ -48,7 +48,7 @@ const MARKDOWN_VIEW_TABS: readonly WorkbenchTabOption<MarkdownView>[] = [
 ];
 
 export function FilePreviewDialog({ state, actions }: { state: WorkbenchState; actions: WorkbenchActions }) {
-	const autoDownloadKeyRef = useRef<string>();
+	const autoDownloadKeyRef = useRef<string>(undefined);
 	const editorRef = useRef<MonacoFileEditorHandle>(null);
 	const [editorState, setEditorState] = useState<MonacoFileEditorState>(INITIAL_EDITOR_STATE);
 	const [imagePreviewOpen, setImagePreviewOpen] = useState(false);

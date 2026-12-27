@@ -7,6 +7,18 @@ import type { ConversationListHandle } from "./use-conversation-scroll";
 import { HISTORY_LOAD_THRESHOLD } from "./use-conversation-history";
 import { useConversationScrollIntent } from "./use-conversation-scroll-intent";
 
+// 同级节点按行号排列且互不重叠，直接跳过视口前的历史。
+function firstNodeAtRow(nodes: ConversationListNode[], row: number): number {
+	let low = 0;
+	let high = nodes.length;
+	while (low < high) {
+		const mid = (low + high) >>> 1;
+		if (nodes[mid]!.end < row) low = mid + 1;
+		else high = mid;
+	}
+	return low;
+}
+
 const EDGE_PADDING = 48;
 const BOTTOM_THRESHOLD = 2;
 
@@ -62,9 +74,9 @@ export function ConversationList({
 		if (element) setViewport({ width: element.clientWidth, height: element.clientHeight });
 	}, []);
 	const initial = useRef(initialSnapshot).current;
-	const offsetObserver = useRef<((offset: number, isScrolling: boolean) => void)>();
-	const offsetReadFrame = useRef<number>();
-	const expansionFrame = useRef<number>();
+	const offsetObserver = useRef<((offset: number, isScrolling: boolean) => void)>(undefined);
+	const offsetReadFrame = useRef<number>(undefined);
+	const expansionFrame = useRef<number>(undefined);
 	// 虚拟列表回调保持稳定引用：流式增量只改尾部内容时，每帧重算整份测量的代价不再出现。
 	// 行窗口真正变化（切会话、补更早历史）由下面的布局 effect 显式重新测量。
 	const rowsRef = useRef(model.rows);
@@ -75,8 +87,10 @@ export function ConversationList({
 	const rangeExtractor = useCallback((range: Range) => {
 		const indexes = new Set(defaultRangeExtractor(range));
 		const includeHeaders = (nodes: ConversationListNode[]) => {
-			for (const node of nodes) {
-				if (!node.children || node.end < range.startIndex || node.start > range.endIndex) continue;
+			for (let i = firstNodeAtRow(nodes, range.startIndex); i < nodes.length; i++) {
+				const node = nodes[i]!;
+				if (node.start > range.endIndex) break;
+				if (!node.children) continue;
 				indexes.add(node.start);
 				includeHeaders(node.children);
 			}
@@ -84,15 +98,16 @@ export function ConversationList({
 		includeHeaders(nodesRef.current);
 		return [...indexes].sort((a, b) => a - b);
 	}, []);
-	const restoredMeasurements = useMemo(() => {
+	// 初始定位只需要锚点和总高度，不为每行再造一份 VirtualItem。
+	const restoredOffset = useMemo(() => {
 		const sizes = new Map(initial?.measurements.map((item) => [String(item.key), item.size]));
 		let offset = EDGE_PADDING;
-		return model.rows.map((row, index) => {
-			const size = sizes.get(row.key) ?? row.height;
-			const item = { key: row.key, index, start: offset, end: offset + size, size, lane: 0 };
-			offset += size;
-			return item;
-		});
+		for (const row of model.rows) {
+			if (initial?.anchor && !initial.atBottom && row.key === initial.anchor.key)
+				return Math.max(0, offset - initial.anchor.offset);
+			offset += sizes.get(row.key) ?? row.height;
+		}
+		return initial && !initial.atBottom ? initial.offset : offset + EDGE_PADDING;
 	}, []);
 	const virtualizer = useVirtualizer<HTMLDivElement, HTMLElement>({
 		enabled: viewport !== undefined,
@@ -124,14 +139,7 @@ export function ConversationList({
 				offsetObserver.current?.(element.scrollTop, instance.isScrolling);
 			});
 		},
-		initialOffset: () => {
-			if (initial && !initial.atBottom) {
-				const item = restoredMeasurements.find((candidate) => candidate.key === initial.anchor?.key);
-				return item && initial.anchor ? Math.max(0, item.start - initial.anchor.offset) : initial.offset;
-			}
-			// 先取得真实视口，再从末尾开始测量，避免先显示开头再跳到底部。
-			return Math.max(0, (restoredMeasurements.at(-1)?.end ?? EDGE_PADDING) + EDGE_PADDING - (viewport?.height ?? 0));
-		},
+		initialOffset: () => initial && !initial.atBottom ? restoredOffset : Math.max(0, restoredOffset - (viewport?.height ?? 0)),
 		paddingStart: EDGE_PADDING,
 		paddingEnd: EDGE_PADDING,
 		anchorTo: "end",
@@ -154,8 +162,8 @@ export function ConversationList({
 	}, [viewport, virtualizer, windowKey]);
 	const active = useRef({ model, onSnapshot, onAtBottom, onAtTop });
 	active.current = { model, onSnapshot, onAtBottom, onAtTop };
-	const lastBottom = useRef<boolean>();
-	const lastTop = useRef<boolean>();
+	const lastBottom = useRef<boolean>(undefined);
+	const lastTop = useRef<boolean>(undefined);
 	const publishPosition = useCallback(() => {
 		const atBottom = virtualizer.isAtEnd(BOTTOM_THRESHOLD);
 		const atTop = (virtualizer.scrollOffset ?? 0) <= HISTORY_LOAD_THRESHOLD;
@@ -227,11 +235,15 @@ export function ConversationList({
 		observer.observe(element);
 		return () => observer.disconnect();
 	}, [publishPosition, viewport, virtualizer]);
+	const scrolling = virtualizer.isScrolling;
+	const offset = virtualizer.scrollOffset;
 	useLayoutEffect(() => {
-		if (!viewport) return;
-		publishPosition();
-		if (!virtualizer.isScrolling) savePosition();
-	});
+		if (viewport) publishPosition();
+	}, [viewport, offset, model.rows.length, publishPosition]);
+	// 卸载时始终保存最终位置；流式尾行变化不需要复制全部测量缓存。
+	useLayoutEffect(() => {
+		if (viewport && !scrolling) savePosition();
+	}, [viewport, scrolling, windowKey, savePosition]);
 	const intent = useConversationScrollIntent({
 		onPause: () => { followingRef.current = false; onPause(); },
 		onUp, onDown, onCancel: cancelScroll, onExpansion: revealExpansion,
@@ -246,23 +258,21 @@ export function ConversationList({
 		},
 	}, scroller);
 	const virtualItems = virtualizer.getVirtualItems();
-	const visible = new Set(virtualItems.map((item) => item.index));
 	const measurements = virtualizer.measurementsCache;
 	const firstItem = virtualItems[0];
 	// iOS 手势暂缓位置补偿时，公开的行坐标已扣除这段偏移。
 	const contentShift = firstItem ? firstItem.start - measurements[firstItem.index]!.start : 0;
 	const renderNode = (node: ConversationListNode): ReactNode => {
 		if (node.children && node.entry) {
-			if (!visible.has(node.start)) return spacer(node);
-			const [padding, ...children] = node.children;
+			const padding = node.children[0];
+			const showPadding = padding && virtualItems.some((item) => item.index === padding.start);
 			return <Fragment key={node.key}>{renderGroup({
 				entry: node.entry, open: node.open ?? false,
 				headerRef: virtualizer.measureElement, headerIndex: node.start,
-				padding: padding ? renderNode(padding) : null,
-				children: renderNodes(children),
+				padding: padding ? (showPadding ? renderNode(padding) : spacer(padding)) : null,
+				children: renderNodes(node.children, 1),
 			})}</Fragment>;
 		}
-		if (!visible.has(node.start)) return spacer(node);
 		const row = model.rows[node.start]!;
 		return <div key={row.key} data-index={node.start} data-conversation-row={row.key}
 			ref={virtualizer.measureElement}
@@ -271,20 +281,24 @@ export function ConversationList({
 			{row.entry ? <ConversationRowContent entry={row.entry} renderContent={renderContent} isItemEqual={isItemEqual} /> : null}
 		</div>;
 	};
-	const spacer = (node: ConversationListNode) => <div key={"spacer:" + node.key} aria-hidden="true"
-		style={{ height: (measurements[node.end]?.end ?? 0) - (measurements[node.start]?.start ?? 0) }} />;
-	const renderNodes = (nodes: ConversationListNode[]): ReactNode => {
+	const spacer = (node: ConversationListNode, end = node.end) => <div key={"spacer:" + node.key} aria-hidden="true"
+		style={{ height: (measurements[end]?.end ?? 0) - (measurements[node.start]?.start ?? 0) }} />;
+	const renderNodes = (nodes: ConversationListNode[], start = 0): ReactNode => {
 		const rendered: ReactNode[] = [];
-		let hidden: ConversationListNode | undefined;
-		for (const node of nodes) {
-			if (!visible.has(node.start)) {
-				hidden = hidden ? { ...hidden, end: node.end } : node;
-				continue;
-			}
-			if (hidden) { rendered.push(spacer(hidden)); hidden = undefined; }
+		// 分组标题可能远离正文。只遍历虚拟行，将每段未挂载的兄弟节点合成一个占位。
+		let next = start;
+		for (const { index } of virtualItems) {
+			if (next >= nodes.length) break;
+			const first = nodes[next]!;
+			if (index < first.start) continue;
+			const position = index === first.start ? next : firstNodeAtRow(nodes, index);
+			const node = nodes[position];
+			if (!node || node.start !== index) continue;
+			if (position > next) rendered.push(spacer(first, nodes[position - 1]!.end));
 			rendered.push(renderNode(node));
+			next = position + 1;
 		}
-		if (hidden) rendered.push(spacer(hidden));
+		if (next < nodes.length) rendered.push(spacer(nodes[next]!, nodes[nodes.length - 1]!.end));
 		return rendered;
 	};
 	return <div {...intent} ref={scroller} tabIndex={0}

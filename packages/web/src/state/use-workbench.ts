@@ -99,9 +99,9 @@ export function useWorkbench() {
 	const socketRef = useRef<WebSocket | undefined>(undefined);
 	const reconnectAttemptRef = useRef(0);
 	const bootstrapLoadedRef = useRef(false);
-	const resultReadRequestRef = useRef<Promise<void>>();
-	const resultReadKeyRef = useRef<string>();
-	const viewedResultKeyRef = useRef<string>();
+	const resultReadRequestRef = useRef<Promise<void>>(undefined);
+	const resultReadKeyRef = useRef<string>(undefined);
+	const viewedResultKeyRef = useRef<string>(undefined);
 	const transcriptTimerRef = useRef<number | undefined>(undefined);
 	const liveToolBatchRef = useRef(0);
 	const liveTurnItemRef = useRef(0);
@@ -116,8 +116,8 @@ export function useWorkbench() {
 	const directoryRequestRef = useRef(0);
 	const fileMetadataPromisesRef = useRef(new Map<string, Promise<void>>());
 	const projectTreeRefreshPromisesRef = useRef(new Map<string, Promise<void>>());
-	const modelOptionsPromiseRef = useRef<Promise<void>>();
-	const modelSettingsPromiseRef = useRef<Promise<void>>();
+	const modelOptionsPromiseRef = useRef<Promise<void>>(undefined);
+	const modelSettingsPromiseRef = useRef<Promise<void>>(undefined);
 	const modelOptionsRefreshRef = useRef(0);
 	const modelSettingsRefreshRef = useRef(0);
 	const gitDiffRequestRef = useRef(0);
@@ -125,7 +125,7 @@ export function useWorkbench() {
 	const gitBranchesRequestRef = useRef(0);
 	const gitHistoryRequestRef = useRef(0);
 	const gitCommitRequestRef = useRef(0);
-	const gitStatusPromiseRef = useRef<Promise<void>>();
+	const gitStatusPromiseRef = useRef<Promise<void>>(undefined);
 	const gitStatsRepositoryRef = useRef(new Set<string>());
 	const projectTreeGenerationRef = useRef(0);
 	const sessionTreeRequestRef = useRef(0);

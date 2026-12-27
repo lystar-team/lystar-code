@@ -1,11 +1,13 @@
 // 会话宿主线程的边界协议：主线程发命令，宿主回结果、运行时事件与交互请求。
 // 只放行可结构化克隆的数据；会话对象本身不跨边界。
-import type { JsonValue } from "@earendil-works/pi-ai";
-import type { RuntimeEvent, UiRequest } from "./types.ts";
+import type { MessagePort } from "node:worker_threads";
+import type { SessionCoordinator } from "@earendil-works/pi-coding-agent/core";
+import type { RuntimeEvent, UiRequest, UiRequestHandler } from "./types.ts";
 
 export interface SessionHostOptions {
 	sessionPath: string;
 	agentDir: string;
+	deferExtensionLifecycle?: boolean;
 }
 
 export interface SessionHostFailure {
@@ -36,6 +38,7 @@ export type SessionHostRequest = SessionHostCallMessage | SessionHostCancelMessa
 export interface SessionHostReadyMessage {
 	type: "ready";
 	sessionPath: string;
+	ownsWriter: boolean;
 }
 
 export interface SessionHostResultMessage {
@@ -64,7 +67,7 @@ export interface SessionHostUiRequestMessage {
 export interface SessionHostUiResponseMessage {
 	type: "ui_response";
 	id: number;
-	response?: { value?: JsonValue; confirmed?: boolean; cancelled?: boolean };
+	response?: Awaited<ReturnType<UiRequestHandler>>;
 	failure?: SessionHostFailure;
 }
 
@@ -73,12 +76,24 @@ export interface SessionHostFatalMessage {
 	failure: SessionHostFailure;
 }
 
+export type CoordinatorCall = {
+	type: "coordinate";
+	port: MessagePort;
+	input: object;
+} & (
+	| { scope: "room"; method: keyof SessionCoordinator["room"] }
+	| { scope: "session"; method: Exclude<keyof SessionCoordinator, "room"> }
+);
+
 export type SessionHostMessage =
+	| CoordinatorCall
+	| { type: "bash_chunk"; id: number; chunk: string }
 	| SessionHostRequest
 	| SessionHostReadyMessage
 	| SessionHostResultMessage
 	| SessionHostErrorMessage
 	| SessionHostEventMessage
+	| { type: "ui_cancel"; id: number }
 	| SessionHostUiRequestMessage
 	| SessionHostUiResponseMessage
 	| SessionHostFatalMessage;
@@ -89,6 +104,9 @@ export type SessionHostMessage =
  */
 export const SESSION_HOST_CALL_METHODS = [
 	"prompt",
+	"promptWithOrigin",
+	"getTurnResultAsync",
+	"activateExtensionLifecycle",
 	"steer",
 	"followUp",
 	"abort",

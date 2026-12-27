@@ -13,7 +13,7 @@ type ConversationScrollOptions = {
 
 /** 用户意图与几何位置分开保存；位置补偿只由列表引擎执行。 */
 export function useConversationScroll({ sessionKey, promptScrollRequest }: ConversationScrollOptions) {
-	const cache = useRef(new ConversationScrollCache()).current;
+	const [cache] = useState(() => new ConversationScrollCache());
 	const listRef = useRef<ConversationListHandle | null>(null);
 	const currentSession = useRef(sessionKey);
 	currentSession.current = sessionKey;

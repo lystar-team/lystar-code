@@ -301,6 +301,7 @@ interface PendingSessionProgress {
 interface ClientConnection {
 	id: string;
 	clientInstanceId?: string;
+	activeSessionCwd?: string;
 	fileAbort: AbortController;
 	send(message: ServerMessage): Promise<void>;
 }
@@ -438,6 +439,10 @@ export class WebRuntimeService {
 	private readonly startupInput?: StartupInput;
 	private readonly startupSessionPath?: string;
 	private readonly watchedSessionFacts = new Map<string, Map<string, SessionFileFact>>();
+	private readonly observedAt = new Map<string, number>();
+	private readonly dirtyProjects = new Set<string>();
+	private readonly pendingPolls = new Set<string>();
+	private readonly repeatPolls = new Set<string>();
 	private readonly sessionObservationQueues = new Map<string, Promise<void>>();
 	private readonly sessionSummaryRequests = new Map<string, Promise<ObservedSessionSummary[]>>();
 	private readonly projectSessionSnapshots = new Map<string, ProjectSessionSnapshot>();
@@ -467,7 +472,6 @@ export class WebRuntimeService {
 	private readonly agentDir: string;
 	/** 会话宿主按 sessionPath 唯一：同一会话不允许两个线程同时持锁。 */
 	private readonly sessionHosts = new Map<string, SessionHost>();
-	private pollingSessions = false;
 
 	constructor(
 		adapter: RuntimeAdapter,
@@ -1712,6 +1716,9 @@ export class WebRuntimeService {
 
 	private async detachConnection(connection: ClientConnection): Promise<void> {
 		this.clients.delete(connection.id);
+		if (!this.clients.size) {
+			for (const cwd of this.watchedSessionFacts.keys()) this.releaseSessionDirectory(cwd);
+		}
 		connection.fileAbort.abort();
 		await this.projectFiles.release(connection.id);
 		if (!connection.clientInstanceId) return;
@@ -1747,6 +1754,10 @@ export class WebRuntimeService {
 		this.coordinatorDemand.clear();
 		if (this.sessionRefreshTimer) clearTimeout(this.sessionRefreshTimer);
 		if (this.sessionFallbackTimer) clearTimeout(this.sessionFallbackTimer);
+		this.observedAt.clear();
+		this.dirtyProjects.clear();
+		this.watchedSessionFacts.clear();
+		this.projectSessionSnapshots.clear();
 		for (const watcher of this.sessionWatchers.values()) watcher.close();
 		this.sessionWatchers.clear();
 		clearInterval(this.contentCleanupTimer);
@@ -1964,6 +1975,8 @@ export class WebRuntimeService {
 			}
 			case "list_sessions": {
 				const cwd = canonicalProjectCwd(request.cwd);
+				connection.activeSessionCwd = cwd;
+				this.observedAt.set(cwd, Date.now());
 				const sessions = await this.listSessionSummaries(cwd, connection, request.metadataOnly === true);
 				if (!request.query) return sessions;
 				const query = request.query.toLowerCase();
@@ -1971,6 +1984,7 @@ export class WebRuntimeService {
 			}
 			case "list_project_sessions": {
 				const cwd = canonicalProjectCwd(request.cwd);
+				this.observedAt.set(cwd, Date.now());
 				const snapshot = await this.listProjectSessionSnapshot(cwd);
 				return jsonValue({
 					sessions: snapshot.sessions.map((session) => ({
@@ -3746,7 +3760,7 @@ export class WebRuntimeService {
 					sessionCount: snapshot.sessions.length,
 					roomCount: snapshot.rooms.length,
 				});
-				this.projectSessionSnapshots.set(cwd, snapshot);
+				if (this.observedAt.has(cwd)) this.projectSessionSnapshots.set(cwd, snapshot);
 				return snapshot;
 			});
 			this.projectSessionRequests.set(cwd, request);
@@ -3832,8 +3846,10 @@ export class WebRuntimeService {
 			});
 		}
 		summaries.sort((left, right) => right.createdAt - left.createdAt || left.id.localeCompare(right.id));
-		this.rememberSessionFacts(cwd, summaries);
-		this.watchSessionDirectory(cwd);
+		if (this.observedAt.has(cwd) && this.clients.size && !this.disposed) {
+			this.rememberSessionFacts(cwd, summaries);
+			this.watchSessionDirectory(cwd);
+		}
 		return summaries;
 	}
 
@@ -3907,6 +3923,22 @@ export class WebRuntimeService {
 		}
 	}
 
+	private releaseSessionDirectory(cwd: string): void {
+		this.sessionWatchers.get(cwd)?.close();
+		this.sessionWatchers.delete(cwd);
+		this.dirtyProjects.delete(cwd);
+		this.repeatPolls.delete(cwd);
+		this.observedAt.delete(cwd);
+		this.watchedSessionFacts.delete(cwd);
+		this.projectSessionSnapshots.delete(cwd);
+		if (!this.watchedSessionFacts.size) {
+			if (this.sessionFallbackTimer) clearTimeout(this.sessionFallbackTimer);
+			if (this.sessionRefreshTimer) clearTimeout(this.sessionRefreshTimer);
+			this.sessionFallbackTimer = undefined;
+			this.sessionRefreshTimer = undefined;
+		}
+	}
+
 	private watchSessionDirectory(cwd: string): void {
 		if (this.sessionWatchers.has(cwd)) return;
 		if (!this.adapter.getSessionDirectory) {
@@ -3915,12 +3947,14 @@ export class WebRuntimeService {
 		}
 		try {
 			const watcher = watch(this.adapter.getSessionDirectory(cwd), { persistent: false }, () => {
-				this.sessionFallbackDelay = SESSION_FILE_FALLBACK_MIN_MS;
-				this.scheduleSessionFallback();
-				if (this.sessionRefreshTimer) clearTimeout(this.sessionRefreshTimer);
+				if (this.sessionWatchers.get(cwd) !== watcher) return;
+				this.dirtyProjects.add(cwd);
+				if (this.sessionRefreshTimer) return;
 				this.sessionRefreshTimer = setTimeout(() => {
 					this.sessionRefreshTimer = undefined;
-					void this.pollSessionFiles().catch(() => {});
+					const projects = [...this.dirtyProjects];
+					this.dirtyProjects.clear();
+					void this.pollSessionFiles(projects).catch(() => {});
 				}, SESSION_FILE_WATCH_DEBOUNCE_MS);
 				this.sessionRefreshTimer.unref?.();
 			});
@@ -3936,7 +3970,7 @@ export class WebRuntimeService {
 	}
 
 	private scheduleSessionFallback(): void {
-		if (this.sessionFallbackTimer) clearTimeout(this.sessionFallbackTimer);
+		if (this.disposed || !this.watchedSessionFacts.size || this.sessionFallbackTimer) return;
 		this.sessionFallbackTimer = setTimeout(() => {
 			this.sessionFallbackTimer = undefined;
 			void this.pollSessionFiles()
@@ -3973,15 +4007,33 @@ export class WebRuntimeService {
 		);
 	}
 
-	private async pollSessionFiles(): Promise<void> {
-		if (this.pollingSessions || this.clients.size === 0 || this.watchedSessionFacts.size === 0) return;
-		this.pollingSessions = true;
-		try {
-			for (const cwd of [...this.watchedSessionFacts.keys()]) {
-				await this.enqueueSessionObservation(cwd, () => this.pollSessionFilesForCwd(cwd));
+	private async pollSessionFiles(changed?: readonly string[]): Promise<void> {
+		if (this.disposed || !this.clients.size) return;
+		const idleBefore = Date.now() - 5 * 60_000;
+		for (const cwd of changed ?? [...this.watchedSessionFacts.keys()]) {
+			if (!this.watchedSessionFacts.has(cwd)) continue;
+			if (this.pendingPolls.has(cwd)) {
+				if (changed) this.repeatPolls.add(cwd);
+				continue;
 			}
-		} finally {
-			this.pollingSessions = false;
+			if (
+				!changed &&
+				(this.observedAt.get(cwd) ?? 0) < idleBefore &&
+				![...this.clients.values()].some((client) => client.activeSessionCwd === cwd)
+			) {
+				const facts = this.watchedSessionFacts.get(cwd)!;
+				if (![...this.runtimes.keys()].some((path) => facts.has(path)) && !this.sessionObservationQueues.has(cwd)) {
+					this.releaseSessionDirectory(cwd);
+					continue;
+				}
+			}
+			this.pendingPolls.add(cwd);
+			try {
+				await this.enqueueSessionObservation(cwd, () => this.pollSessionFilesForCwd(cwd));
+			} finally {
+				this.pendingPolls.delete(cwd);
+				if (this.repeatPolls.delete(cwd)) void this.pollSessionFiles([cwd]).catch(() => {});
+			}
 		}
 	}
 
@@ -4091,6 +4143,7 @@ export class WebRuntimeService {
 			sessionListChanged = true;
 			await this.broadcast({ type: "session_removed", sessionPath });
 		}
+		if (this.watchedSessionFacts.get(cwd) !== previous) return;
 		this.watchedSessionFacts.set(cwd, next);
 		for (const sessionPath of transcriptChanges) {
 			await this.broadcast({ type: "transcript_changed", sessionPath });
@@ -4886,7 +4939,7 @@ export class WebRuntimeService {
 			}
 			const replacement = await measureRuntimePhaseAsync("session.open", { sessionPath }, () =>
 				sessionHostMode() === "worker"
-					? this.openHostedSession(sessionPath, onUiRequest)
+					? this.openHostedSession(sessionPath, onUiRequest, options.deferExtensionLifecycle)
 					: this.adapter.openSession(sessionPath, onUiRequest, {
 							deferExtensionLifecycle: options.deferExtensionLifecycle === true,
 						}),
@@ -5019,7 +5072,11 @@ export class WebRuntimeService {
 		void recovery.catch(() => {});
 	}
 
-	private async openHostedSession(sessionPath: string, onUiRequest: UiRequestHandler): Promise<RuntimeSession> {
+	private async openHostedSession(
+		sessionPath: string,
+		onUiRequest: UiRequestHandler,
+		deferExtensionLifecycle?: boolean,
+	): Promise<RuntimeSession> {
 		// 先回收同会话的旧宿主：超时遗留的线程会继续持有会话写锁。
 		const previous = this.sessionHosts.get(sessionPath);
 		if (previous) {
@@ -5028,7 +5085,11 @@ export class WebRuntimeService {
 		}
 		// 上一个宿主可能刚刚被释放，写锁还没落地：撞锁时做有界重试，而不是把请求打回去。
 		for (let attempt = 0; attempt < HOSTED_SESSION_OPEN_ATTEMPTS; attempt++) {
-			const host = createSessionHost({ sessionPath, agentDir: this.agentDir }, onUiRequest);
+			const host = createSessionHost(
+				{ sessionPath, agentDir: this.agentDir, deferExtensionLifecycle },
+				onUiRequest,
+				this.createSessionCoordinator(),
+			);
 			this.sessionHosts.set(sessionPath, host);
 			try {
 				await host.ready;
@@ -5067,7 +5128,8 @@ export class WebRuntimeService {
 						sessionPath,
 					);
 					const replacement =
-						sessionHostMode() === "worker"
+						// 其他进程已持有写锁时，只需连接协作通道，无需再加载整个 Agent。
+						sessionHostMode() === "worker" && !writerLocked
 							? await this.openHostedSession(sessionPath, uiRequestHandler)
 							: await this.adapter.openSession(sessionPath, uiRequestHandler);
 					if (this.disposed || !this.leases.has(sessionPath) || this.runtimes.has(sessionPath)) {
@@ -5356,6 +5418,7 @@ export class WebRuntimeService {
 				const cancel = () => {
 					if (!this.pendingUi.delete(request.id)) return;
 					if (pending.timer) clearTimeout(pending.timer);
+					pending.cleanup?.();
 					this.restoreOperationAfterUi(resolvedOperationId);
 					resolve({ cancelled: true });
 				};

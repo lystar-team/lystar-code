@@ -88,8 +88,8 @@ function trimModelCache(activeKey: string): void {
 export const MonacoFileEditor = forwardRef<MonacoFileEditorHandle, MonacoFileEditorProps>(
 	function MonacoFileEditor({ dark, editable, file, modelKey, onContentChange, onSave, onStateChange }, ref) {
 		const containerRef = useRef<HTMLDivElement>(null);
-		const editorRef = useRef<Monaco.editor.IStandaloneCodeEditor>();
-		const monacoRef = useRef<typeof Monaco>();
+		const editorRef = useRef<Monaco.editor.IStandaloneCodeEditor>(undefined);
+		const monacoRef = useRef<typeof Monaco>(undefined);
 		const activeKeyRef = useRef(modelKey);
 		const darkRef = useRef(dark);
 		const editableRef = useRef(editable);

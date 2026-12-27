@@ -26,6 +26,7 @@ const CONCURRENT_GIT_READ_COMMANDS = new Set<Command["command"]>([
 // in WebRuntimeService and keep Room stale-task recovery behind the Room operation queue.
 const CONCURRENT_READ_COMMANDS = new Set<Command["command"]>([
 	...CONCURRENT_GIT_READ_COMMANDS,
+	"get_project_trust",
 	"get_about",
 	"get_connection_status",
 	"get_operation",
@@ -225,6 +226,8 @@ export async function runRuntimeStream(service: WebRuntimeService, input: Readab
 	const decoder = new ClientMessageDecoder();
 	let processing = Promise.resolve();
 	let handshake = Promise.resolve();
+	// Session control waits for preceding mutations, not for unrelated read batches.
+	let lastMutation = handshake;
 	let updateCheckProcessing = Promise.resolve();
 	let archiveProcessing = Promise.resolve();
 	const acquisitions = new Set<Promise<void>>();
@@ -283,8 +286,14 @@ export async function runRuntimeStream(service: WebRuntimeService, input: Readab
 						: {};
 				const sessionPath = "sessionPath" in requestFields ? requestFields.sessionPath : undefined;
 				const lifecycleBarrier = sessionPath ? sessionLifecycle.get(sessionPath) : undefined;
-				const queueLane =
-					message.type !== "request"
+				const priorityMutation =
+					message.type === "request" &&
+					(message.request.command === "create_session" ||
+						message.request.command === "stop_session" ||
+						message.request.command === "abort_operation");
+				const queueLane = priorityMutation
+					? "session_control"
+					: message.type !== "request"
 						? "ordered"
 						: SESSION_SYNC_READ_COMMANDS.has(message.request.command)
 							? "session_sync"
@@ -417,7 +426,7 @@ export async function runRuntimeStream(service: WebRuntimeService, input: Readab
 						handshake,
 						lifecycleBarrier,
 						...(message.request.command === "release_session"
-							? [processing, ...pendingSessionReads(sessionPath)]
+							? [lastMutation, ...pendingSessionReads(sessionPath)]
 							: []),
 					])
 						.then(() => handle())
@@ -429,6 +438,12 @@ export async function runRuntimeStream(service: WebRuntimeService, input: Readab
 						if (sessionPath && sessionLifecycle.get(sessionPath) === acquisition)
 							sessionLifecycle.delete(sessionPath);
 					});
+				} else if (priorityMutation) {
+					sealReadBatch();
+					lastMutation = Promise.all([handshake, lastMutation, lifecycleBarrier])
+						.then(() => handle())
+						.catch(fail);
+					processing = Promise.all([processing, lastMutation]).then(() => undefined);
 				} else if (
 					message.type === "request" &&
 					(message.request.command === "list_sessions" || CONCURRENT_READ_COMMANDS.has(message.request.command))
@@ -457,6 +472,7 @@ export async function runRuntimeStream(service: WebRuntimeService, input: Readab
 					processing = Promise.all([processing, lifecycleBarrier, ...pendingSessionReads(sessionPath)])
 						.then(() => handle())
 						.catch(fail);
+					lastMutation = processing;
 					if (message.type === "hello") handshake = processing;
 				}
 			}

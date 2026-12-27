@@ -1,6 +1,8 @@
 // 会话宿主的线程侧客户端：负责拉起 worker、配对请求与响应、转发事件与交互请求，
 // 并在线程崩溃时让调用方看到一个明确的错误，而不是悬挂的 Promise。
+import { join } from "node:path";
 import { Worker } from "node:worker_threads";
+import type { SessionCoordinator } from "@earendil-works/pi-coding-agent/core";
 import type {
 	SessionInfoResult,
 	SessionStateSnapshot,
@@ -9,23 +11,22 @@ import type {
 	SubagentSnapshot,
 } from "@lystar/code-web-protocol";
 import {
+	type CoordinatorCall,
 	fromSessionHostFailure,
 	type SessionHostFailure,
 	type SessionHostMessage,
 	type SessionHostOptions,
 	type SessionHostUiResponseMessage,
+	toSessionHostFailure,
 } from "./session-host-protocol.ts";
-import type { LiveMessageBlocks, RichTextRenderRequest, RuntimeEvent, UiRequest } from "./types.ts";
+import type { LiveMessageBlocks, RichTextRenderRequest, RuntimeEvent, UiRequestHandler } from "./types.ts";
 
 /** 交互请求转交给网关侧处理；返回值必须与浏览器语义一致。 */
-export type SessionHostUiHandler = (request: UiRequest) => Promise<{
-	value?: unknown;
-	confirmed?: boolean;
-	cancelled?: boolean;
-}>;
+export type SessionHostUiHandler = UiRequestHandler;
 
 export interface SessionHost {
 	readonly sessionPath: string;
+	ownsSessionWriter(): boolean;
 	readonly ready: Promise<void>;
 	call<T = unknown>(method: string, ...args: unknown[]): Promise<T>;
 	onEvent(listener: (event: RuntimeEvent) => void): () => void;
@@ -51,6 +52,8 @@ export interface SessionHost {
 }
 
 interface PendingCall {
+	timer?: ReturnType<typeof setTimeout>;
+	onChunk?: (chunk: string) => void;
 	resolve: (value: unknown) => void;
 	reject: (error: Error) => void;
 }
@@ -71,10 +74,43 @@ export function sessionHostWorkerSpecifier(): URL | string {
 	);
 }
 
-export function createSessionHost(options: SessionHostOptions, onUiRequest: SessionHostUiHandler): SessionHost {
-	const worker = new Worker(sessionHostWorkerSpecifier(), { workerData: options, stdout: false });
+async function coordinate(coordinator: SessionCoordinator, message: CoordinatorCall): Promise<void> {
+	const { port, input } = message;
+	const controller = new AbortController();
+	port.on("close", () => controller.abort());
+	port.on("message", () => controller.abort());
+	try {
+		const invoke = message.scope === "room" ? coordinator.room[message.method] : coordinator[message.method];
+		if (!invoke) throw new Error("不支持的协作请求");
+		const args =
+			message.scope === "session"
+				? { ...input, signal: controller.signal, onProgress: (progress: unknown) => port.postMessage({ progress }) }
+				: input;
+		const result = await invoke(args as never);
+		port.postMessage({ result });
+	} catch (error) {
+		port.postMessage({ failure: toSessionHostFailure(error) });
+	} finally {
+		port.close();
+	}
+}
+
+export function createSessionHost(
+	options: SessionHostOptions,
+	onUiRequest: SessionHostUiHandler,
+	coordinator: SessionCoordinator,
+): SessionHost {
+	const worker = new Worker(sessionHostWorkerSpecifier(), {
+		workerData: options,
+		stdout: false,
+		...(process.versions.bun || process.env.NODE_COMPILE_CACHE
+			? {}
+			: { env: { ...process.env, NODE_COMPILE_CACHE: join(options.agentDir, "cache", "session-host") } }),
+	});
+	let ownsWriter = false;
 	const pending = new Map<number, PendingCall>();
-	const timers = new Map<number, ReturnType<typeof setTimeout>>();
+	const uiRequests = new Map<number, AbortController>();
+	let disposal: Promise<void> | undefined;
 	const listeners = new Set<(event: RuntimeEvent) => void>();
 	let latestSnapshot: SessionStateSnapshot | undefined;
 	let latestLiveMessage: LiveMessageBlocks | undefined;
@@ -96,20 +132,32 @@ export function createSessionHost(options: SessionHostOptions, onUiRequest: Sess
 	}, READY_TIMEOUT_MS);
 	readyTimer.unref?.();
 
+	const cancelUi = () => {
+		for (const controller of uiRequests.values()) controller.abort();
+		uiRequests.clear();
+	};
 	const settleAll = (error: Error) => {
-		for (const [id, entry] of pending) {
-			const timer = timers.get(id);
-			if (timer) clearTimeout(timer);
+		cancelUi();
+		for (const entry of pending.values()) {
+			clearTimeout(entry.timer);
 			entry.reject(error);
 		}
 		pending.clear();
-		timers.clear();
 	};
 
 	worker.on("message", (message: SessionHostMessage) => {
+		if (message.type === "coordinate") {
+			void coordinate(coordinator, message);
+			return;
+		}
+		if (message.type === "bash_chunk") {
+			pending.get(message.id)?.onChunk?.(message.chunk);
+			return;
+		}
 		if (message.type === "ready") {
 			clearTimeout(readyTimer);
 			sessionPath = message.sessionPath;
+			ownsWriter = message.ownsWriter;
 			resolveReady();
 			return;
 		}
@@ -124,25 +172,28 @@ export function createSessionHost(options: SessionHostOptions, onUiRequest: Sess
 			for (const listener of listeners) listener(message.event);
 			return;
 		}
+		if (message.type === "ui_cancel") {
+			uiRequests.get(message.id)?.abort();
+			uiRequests.delete(message.id);
+			return;
+		}
 		if (message.type === "ui_request") {
-			void onUiRequest({ ...message.request, signal: undefined } as UiRequest)
-				.then((response) => {
-					worker.postMessage({
-						type: "ui_response",
-						id: message.id,
-						response: response as SessionHostUiResponseMessage["response"],
-					} satisfies SessionHostMessage);
-				})
-				.catch((error: unknown) =>
-					worker.postMessage({
-						type: "ui_response",
-						id: message.id,
-						failure: { message: error instanceof Error ? error.message : String(error) },
-					} satisfies SessionHostMessage),
-				);
+			if (disposal || failure) return;
+			const { id, request } = message;
+			const controller = new AbortController();
+			uiRequests.set(id, controller);
+			const reply = (result: Pick<SessionHostUiResponseMessage, "response" | "failure">) => {
+				if (uiRequests.delete(id))
+					worker.postMessage({ type: "ui_response", id, ...result } satisfies SessionHostUiResponseMessage);
+			};
+			void onUiRequest({ ...request, signal: controller.signal }).then(
+				(response) => reply({ response }),
+				(error: unknown) => reply({ failure: toSessionHostFailure(error) }),
+			);
 			return;
 		}
 		if (message.type === "fatal") {
+			clearTimeout(readyTimer);
 			failure = message.failure;
 			rejectReady(fromSessionHostFailure(message.failure));
 			settleAll(fromSessionHostFailure(message.failure));
@@ -151,9 +202,7 @@ export function createSessionHost(options: SessionHostOptions, onUiRequest: Sess
 		const entry = pending.get(message.id);
 		if (!entry) return;
 		pending.delete(message.id);
-		const timer = timers.get(message.id);
-		if (timer) clearTimeout(timer);
-		timers.delete(message.id);
+		clearTimeout(entry.timer);
 		if (message.type === "result") {
 			entry.resolve(message.value);
 			return;
@@ -162,6 +211,7 @@ export function createSessionHost(options: SessionHostOptions, onUiRequest: Sess
 	});
 
 	const onWorkerFailure = (error: Error) => {
+		clearTimeout(readyTimer);
 		connected = false;
 		if (failure) return;
 		failure = {
@@ -184,6 +234,33 @@ export function createSessionHost(options: SessionHostOptions, onUiRequest: Sess
 
 	const call = <T>(method: string, ...args: unknown[]): Promise<T> => host.call<T>(method, ...args);
 
+	const close = async () => {
+		connected = false;
+		cancelUi();
+		try {
+			if (!failure) {
+				const id = nextRequestId++;
+				// 拿到释放写锁的确认后再终止线程，避免快速重开时撞锁。
+				await new Promise<void>((resolve) => {
+					const timer = setTimeout(resolve, DISPOSE_TIMEOUT_MS);
+					timer.unref?.();
+					pending.set(id, { timer, resolve: () => resolve(), reject: () => resolve() });
+					worker.postMessage({ type: "dispose", id } satisfies SessionHostMessage);
+				});
+			}
+		} finally {
+			clearTimeout(readyTimer);
+			const error = new Error("会话宿主已关闭");
+			rejectReady(error);
+			settleAll(error);
+			await worker.terminate();
+			listeners.clear();
+			latestLiveMessage = undefined;
+			latestSnapshot = undefined;
+			ownsWriter = false;
+		}
+	};
+
 	const host: SessionHost = {
 		get sessionPath() {
 			return sessionPath;
@@ -192,19 +269,33 @@ export function createSessionHost(options: SessionHostOptions, onUiRequest: Sess
 		async call<T>(method: string, ...args: unknown[]): Promise<T> {
 			if (failure) throw fromSessionHostFailure(failure);
 			await ready;
+			if (failure) throw fromSessionHostFailure(failure);
+			if (disposal) throw new Error("会话宿主已关闭");
 			const id = nextRequestId++;
-			return await new Promise<T>((resolve, reject) => {
-				pending.set(id, { resolve: resolve as (value: unknown) => void, reject });
-				timers.set(
-					id,
-					setTimeout(() => {
+			const signal = method === "shareSession" ? (args.shift() as AbortSignal | undefined) : undefined;
+			const onChunk = method === "runBash" ? (args.pop() as (chunk: string) => void) : undefined;
+			signal?.throwIfAborted();
+			const cancel = () => worker.postMessage({ type: "cancel", id });
+			signal?.addEventListener("abort", cancel, { once: true });
+			try {
+				return await new Promise<T>((resolve, reject) => {
+					const timer = setTimeout(() => {
 						pending.delete(id);
-						timers.delete(id);
+						if (method === "shareSession") cancel();
 						reject(Object.assign(new Error(`会话宿主请求超时：${method}`), { code: "session_host_timeout" }));
-					}, CALL_TIMEOUT_MS),
-				);
-				worker.postMessage({ type: "call", id, method, args });
-			});
+					}, CALL_TIMEOUT_MS);
+					pending.set(id, { timer, resolve: resolve as (value: unknown) => void, reject, onChunk });
+					try {
+						worker.postMessage({ type: "call", id, method, args });
+					} catch (error) {
+						clearTimeout(timer);
+						pending.delete(id);
+						reject(error);
+					}
+				});
+			} finally {
+				signal?.removeEventListener("abort", cancel);
+			}
 		},
 		onEvent(listener) {
 			listeners.add(listener);
@@ -218,6 +309,7 @@ export function createSessionHost(options: SessionHostOptions, onUiRequest: Sess
 		getLiveMessage() {
 			return latestLiveMessage;
 		},
+		ownsSessionWriter: () => ownsWriter,
 		isConnected() {
 			return connected && !failure;
 		},
@@ -233,23 +325,9 @@ export function createSessionHost(options: SessionHostOptions, onUiRequest: Sess
 		readSubagent: (agentId) => call("readSubagent", agentId),
 		completeText: (text, cursor) => call("getCompletions", text, cursor),
 		renderRichText: (request) => call("renderRichText", request),
-		async dispose(): Promise<void> {
-			if (!failure) {
-				const id = nextRequestId++;
-				// 必须等宿主把写锁释放完再 terminate：提前杀线程会把 .lock 留在磁盘上，
-				// 紧接着重开同一会话就会撞锁（release → acquire 竞态）。
-				const closed = new Promise<void>((resolve) => {
-					pending.set(id, { resolve: () => resolve(), reject: () => resolve() });
-					worker.postMessage({ type: "dispose", id });
-				});
-				const timeout = new Promise<void>((resolve) => {
-					const timer = setTimeout(resolve, DISPOSE_TIMEOUT_MS);
-					timer.unref?.();
-				});
-				await Promise.race([closed, timeout]);
-				pending.clear();
-			}
-			await worker.terminate();
+		dispose() {
+			disposal ??= close();
+			return disposal;
 		},
 	};
 	return host;

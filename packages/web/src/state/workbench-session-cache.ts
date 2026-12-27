@@ -73,12 +73,19 @@ export function sessionDetailCacheFromState(state: WorkbenchState): SessionDetai
 	};
 }
 
-export const SESSION_DETAIL_CACHE_LIMIT = 8;
+// 详情、渲染、滚动和展开状态共用数量上限，详情和渲染仍各自受字节预算约束。
+export const SESSION_DETAIL_CACHE_LIMIT = 10;
 export const SESSION_DETAIL_CACHE_BYTES_LIMIT = 24 * 1024 * 1024;
+
+// 超出预算后使用已有的快照恢复路径，避免切换时同步重放整轮工具事件。
+const MAX_REPLAY_EVENTS = 48;
+const MAX_REPLAY_BYTES = 512 * 1024;
+const transcriptSizes = new WeakMap<SessionDetailCache["transcript"], number>();
 
 export type CachedSessionDetail = {
 	detail: SessionDetailCache;
 	bytes: number;
+	detailBytes: number;
 	subscription?: { socket: WebSocket; seq: number };
 	pendingEvents: GatewayEvent[];
 };
@@ -92,11 +99,12 @@ export function invalidateCachedSessionSubscription(
 	if (unsubscribe && socket?.readyState === WebSocket.OPEN) webApi.unsubscribeSession(socket, sessionId);
 	entry.subscription = undefined;
 	entry.pendingEvents = [];
-	entry.bytes = approximateValueBytes(entry.detail);
+	entry.bytes = entry.detailBytes;
 }
 
 function trimSessionDetailCache(cache: Map<string, CachedSessionDetail>): void {
-	let totalBytes = [...cache.values()].reduce((total, current) => total + current.bytes, 0);
+	let totalBytes = 0;
+	for (const entry of cache.values()) totalBytes += entry.bytes;
 	while (cache.size > SESSION_DETAIL_CACHE_LIMIT || totalBytes > SESSION_DETAIL_CACHE_BYTES_LIMIT) {
 		const oldest = cache.keys().next().value;
 		if (oldest === undefined) break;
@@ -122,8 +130,24 @@ export function cacheSessionEvent(
 		}
 		entry.subscription.seq = event.seq;
 	}
-	entry.pendingEvents.push(event);
-	entry.bytes += approximateValueBytes(event);
+	const previous = entry.pendingEvents.at(-1);
+	if (event.type === "session_progress" && previous?.type === "session_progress" &&
+		(event.progress.type === "assistant_delta" || event.progress.type === "thinking_delta") &&
+		previous.progress.type === event.progress.type && previous.progress.stepId === event.progress.stepId &&
+		previous.progress.blockId === event.progress.blockId) {
+		entry.pendingEvents[entry.pendingEvents.length - 1] = {
+			...event, progress: { ...event.progress, text: previous.progress.text + event.progress.text },
+		};
+		entry.bytes += event.progress.text.length * 2;
+	} else {
+		entry.pendingEvents.push(event);
+		entry.bytes += approximateValueBytes(event);
+	}
+	if (entry.pendingEvents.length > MAX_REPLAY_EVENTS || entry.bytes - entry.detailBytes > MAX_REPLAY_BYTES ||
+		entry.bytes > SESSION_DETAIL_CACHE_BYTES_LIMIT) {
+		invalidateCachedSessionSubscription(sessionId, entry);
+		return;
+	}
 	trimSessionDetailCache(cache);
 }
 
@@ -138,8 +162,9 @@ export function approximateValueBytes(value: unknown, seen = new WeakSet<object>
 		return 24 + value.reduce((total, item) => total + approximateValueBytes(item, seen, depth + 1), 0);
 	}
 	let bytes = 48;
-	for (const [key, item] of Object.entries(value)) {
-		bytes += key.length * 2 + approximateValueBytes(item, seen, depth + 1);
+	const record = value as Record<string, unknown>;
+	for (const key in record) {
+		if (Object.hasOwn(record, key)) bytes += key.length * 2 + approximateValueBytes(record[key], seen, depth + 1);
 	}
 	return bytes;
 }
@@ -151,7 +176,19 @@ export function cacheSessionDetail(
 	subscription?: CachedSessionDetail["subscription"],
 ): void {
 	cache.delete(sessionId);
-	const entry: CachedSessionDetail = { detail, bytes: approximateValueBytes(detail), subscription, pendingEvents: [] };
+	const { transcript, ...rest } = detail;
+	let transcriptBytes = transcriptSizes.get(transcript);
+	if (transcriptBytes === undefined) {
+		transcriptBytes = approximateValueBytes(transcript);
+		transcriptSizes.set(transcript, transcriptBytes);
+	}
+	const detailBytes = transcriptBytes + approximateValueBytes(rest);
+	const entry: CachedSessionDetail = { detail, bytes: detailBytes, detailBytes, subscription, pendingEvents: [] };
+	// 单条放不下时直接退订，不能先把其他会话全部淘汰再淘汰自己。
+	if (detailBytes > SESSION_DETAIL_CACHE_BYTES_LIMIT) {
+		invalidateCachedSessionSubscription(sessionId, entry);
+		return;
+	}
 	cache.set(sessionId, entry);
 	trimSessionDetailCache(cache);
 }

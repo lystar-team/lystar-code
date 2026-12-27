@@ -32,7 +32,7 @@ export function VirtualList<T>({
 }: VirtualListProps<T>) {
 	const listRef = useRef<HTMLDivElement>(null);
 	const [scrollMargin, setScrollMargin] = useState<number | undefined>(scrollRef ? undefined : 0);
-	const handledRequest = useRef<string>();
+	const handledRequest = useRef<string>(undefined);
 	const getItemKey = useCallback((index: number) => getKey(items[index]!, index), [getKey, items]);
 	const virtualizer = useVirtualizer<HTMLElement, HTMLDivElement>({
 		count: items.length,

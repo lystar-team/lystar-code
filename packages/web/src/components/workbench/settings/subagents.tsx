@@ -38,7 +38,7 @@ export function SubagentSettings({
 	const [nicknameOpen, setNicknameOpen] = useState(false);
 	const scrollRef = useRef<HTMLDivElement>(null);
 	const listOffset = useRef(0);
-	const returnKey = useRef<string>();
+	const returnKey = useRef<string>(undefined);
 	const closeEditor = useCallback(() => setEditor(undefined), []);
 	useEffect(() => {
 		setSelectedKeys(new Set());

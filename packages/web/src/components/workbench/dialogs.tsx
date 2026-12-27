@@ -29,7 +29,7 @@ export function DirectoryDialog({
 	const [directoryInput, setDirectoryInput] = useState("");
 	const [adding, setAdding] = useState(false);
 	const [addError, setAddError] = useState<string>();
-	const directoryPathRef = useRef<string>();
+	const directoryPathRef = useRef<string>(undefined);
 	const listing = state.directoryListing;
 	const requestDirectory = useCallback(
 		(path?: string) => {

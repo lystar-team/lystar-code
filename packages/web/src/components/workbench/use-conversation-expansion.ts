@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState } from "react";
+import { SESSION_DETAIL_CACHE_LIMIT } from "../../state/workbench-session-cache";
 import type { ToolBatchTool } from "../ai-elements/tool-batch";
 
 type ToolStackPresentation = "rows" | "group";
@@ -23,18 +24,18 @@ export function initialToolStackPresentation(tools: readonly ToolBatchTool[]): T
 
 /** 展开选择按会话保存，与滚动锚点一起恢复原来的可见行结构。 */
 export function useConversationExpansion(sessionKey: string) {
-	const cache = useRef(new Map<string, ExpansionState>()).current;
+	const [cache] = useState(() => new Map<string, ExpansionState>());
 	let state = cache.get(sessionKey);
 	if (!state) {
 		state = {
 			expandedWorkProcesses: new Map(), expandedAgentSteps: new Map(), expandedThinking: new Map(),
 			expandedToolBatches: new Map(), expandedToolRows: new Map(), presentations: new Map(),
 		};
-		cache.set(sessionKey, state);
+	} else {
+		cache.delete(sessionKey);
 	}
-	cache.delete(sessionKey);
 	cache.set(sessionKey, state);
-	while (cache.size > 8) {
+	while (cache.size > SESSION_DETAIL_CACHE_LIMIT) {
 		const oldest = cache.keys().next().value;
 		if (oldest === undefined) break;
 		cache.delete(oldest);

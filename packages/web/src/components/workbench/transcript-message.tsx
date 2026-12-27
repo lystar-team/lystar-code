@@ -10,6 +10,13 @@ import { Source, Sources, SourcesContent, SourcesTrigger } from "../ai-elements/
 import { StabilityBoundary } from "../stability-boundary";
 import type { WorkbenchActions } from "./types";
 
+// 只跳过确定为单段纯文本的历史消息。含标记、缩进或链接候选的内容仍交给 Markdown。
+function plainTranscriptParagraph(text: string) {
+	if (!/^[\p{L}\p{N}][\p{L}\p{N} ,!?;，。！？；：、（）「」“”‘’…]*\.?$/u.test(text)) return null;
+	if (text.endsWith(" ") || /^\d{1,9}\.$/.test(text)) return null;
+	return <div className="w-full whitespace-normal [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"><p>{text}</p></div>;
+}
+
 export const TranscriptMessageView = memo(function TranscriptMessageView({
 	role,
 	text,
@@ -47,7 +54,7 @@ export const TranscriptMessageView = memo(function TranscriptMessageView({
 	onRemove?: () => void;
 	mode?: "static" | "streaming";
 }) {
-	const fullTextRequest = useRef<{ key: string; promise: Promise<string> }>();
+	const fullTextRequest = useRef<{ key: string; promise: Promise<string> }>(undefined);
 	const readFullText = useCallback(() => {
 		if (fullText !== undefined) return Promise.resolve(fullText);
 		if (!contentRef) return Promise.resolve(text);
@@ -80,7 +87,7 @@ export const TranscriptMessageView = memo(function TranscriptMessageView({
 					{role === "user" && hasPromptTokenCandidates(text) ? (
 						<PromptTokenContent text={text} projectId={projectId} sessionId={sessionId} />
 					) : role === "user" ? (
-						<PromptResponse>{text || " "}</PromptResponse>
+						plainTranscriptParagraph(text) ?? <PromptResponse>{text || " "}</PromptResponse>
 					) : (
 						<ExpandableAssistantText
 							text={text}
@@ -146,16 +153,18 @@ function ExpandableAssistantText({
 	const displayText = expanded ? loadedText ?? text : text;
 	return (
 		<div className="min-w-0">
-			<MessageResponse
-				mode={mode}
-				parseIncompleteMarkdown
-				linkSafety={{ enabled: true }}
-				controls={{ code: { copy: true, download: true }, table: { copy: true, download: true } }}
-				onOpenPath={(path) => void onOpenPath(path)}
-				projectId={projectId}
-			>
-				{displayText || " "}
-			</MessageResponse>
+			{(mode === "static" ? plainTranscriptParagraph(displayText) : null) ?? (
+				<MessageResponse
+					mode={mode}
+					parseIncompleteMarkdown
+					linkSafety={{ enabled: true }}
+					controls={{ code: { copy: true, download: true }, table: { copy: true, download: true } }}
+					onOpenPath={(path) => void onOpenPath(path)}
+					projectId={projectId}
+				>
+					{displayText || " "}
+				</MessageResponse>
+			)}
 			{truncated ? (
 				<button
 					type="button"

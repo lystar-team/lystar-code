@@ -11,13 +11,13 @@ type ScrollIntentOptions = {
 };
 
 /** 只识别用户输入，程序补偿产生的 scroll 不改变跟随意图。 */
-export function useConversationScrollIntent(options: ScrollIntentOptions, scroller: RefObject<HTMLDivElement>): HTMLAttributes<HTMLDivElement> {
-	const pointer = useRef<{ endOffset: number }>();
-	const pointerReleaseFrame = useRef<number>();
+export function useConversationScrollIntent(options: ScrollIntentOptions, scroller: RefObject<HTMLDivElement | null>): HTMLAttributes<HTMLDivElement> {
+	const pointer = useRef<{ endOffset: number }>(undefined);
+	const pointerReleaseFrame = useRef<number>(undefined);
 	const lastTop = useRef(0);
-	const touchY = useRef<number>();
+	const touchY = useRef<number>(undefined);
 	const touchUp = useRef(false);
-	const pending = useRef<{ endOffset?: number }>();
+	const pending = useRef<{ endOffset?: number }>(undefined);
 	const active = useRef(options);
 	active.current = options;
 	useEffect(() => {
