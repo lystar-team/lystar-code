@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.12.0-lystar.1] - 2026-12-27
+
 ### Changed
 
 - 同步 Pi v1.12.0 离线模型数据，补齐 Google AI Ultra 和通义千问个人套餐中国区模型。
