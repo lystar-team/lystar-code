@@ -19,14 +19,14 @@ import {
 	RotateCcw,
 	X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "../../lib/utils";
 import { gitFileStatsKey, type WorkbenchState } from "../../state/use-workbench";
 import { BranchMenu } from "./branch-menu";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Card, CardContent } from "../ui/card";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../ui/collapsible";
+import { VirtualList } from "../ui/virtual-list";
 import {
 	Dialog,
 	DialogContent,
@@ -44,7 +44,7 @@ import {
 	DropdownMenuTrigger,
 } from "../ui/dropdown-menu";
 import { Input } from "../ui/input";
-import { ScrollArea } from "../ui/scroll-area";
+
 import { Tabs, TabsContent } from "../ui/tabs";
 import { Textarea } from "../ui/textarea";
 import type { WorkbenchActions } from "./types";
@@ -194,9 +194,18 @@ export function GitPanel({ state, actions }: { state: WorkbenchState; actions: W
 		};
 	}, [actions.loadGitBranches, actions.loadGitHistory, actions.loadGitStatus, history?.commits.length, panelTab, repositoryPath, state.currentProjectId, state.inspectorMode, state.inspectorOpen]);
 
-	const stagedFiles = selectedRepository?.files.filter((file) => file.staged) ?? [];
-	const unstagedFiles = selectedRepository?.files.filter((file) => file.unstaged) ?? [];
-	const untrackedCount = selectedRepository?.files.filter((file) => file.untracked).length ?? 0;
+	const changesRef = useRef<HTMLDivElement>(null);
+	const { stagedFiles, unstagedFiles, untrackedCount } = useMemo(() => {
+		const stagedFiles: GitFileStatus[] = [];
+		const unstagedFiles: GitFileStatus[] = [];
+		let untrackedCount = 0;
+		for (const file of selectedRepository?.files ?? []) {
+			if (file.staged) stagedFiles.push(file);
+			if (file.unstaged) unstagedFiles.push(file);
+			if (file.untracked) untrackedCount++;
+		}
+		return { stagedFiles, unstagedFiles, untrackedCount };
+	}, [selectedRepository?.files]);
 	const localBranches = branches?.branches.filter((branch) => !branch.remote) ?? [];
 	const mergeBranches = localBranches.filter((branch) => !branch.current);
 
@@ -322,10 +331,11 @@ export function GitPanel({ state, actions }: { state: WorkbenchState; actions: W
 								<WorkbenchTabBar activeId={viewMode} tabs={GIT_VIEW_TABS} label="Git 文件排列" className="!w-44 !self-start" compact />
 							</Tabs>
 							<div className="min-h-0 flex-1 overflow-hidden rounded-lg border bg-background">
-								<ScrollArea className="h-full w-full">
+								<div ref={changesRef} key={repositoryPath} className="h-full w-full overflow-auto">
 									<div className="grid gap-3 p-2">
 										{stagedFiles.length > 0 ? (
 											<GitFileSection
+												scrollRef={changesRef}
 												label="暂存的更改"
 												files={stagedFiles}
 												mode="staged"
@@ -341,6 +351,7 @@ export function GitPanel({ state, actions }: { state: WorkbenchState; actions: W
 										) : null}
 										{unstagedFiles.length > 0 ? (
 											<GitFileSection
+												scrollRef={changesRef}
 												label="更改"
 												files={unstagedFiles}
 												mode="unstaged"
@@ -359,7 +370,7 @@ export function GitPanel({ state, actions }: { state: WorkbenchState; actions: W
 											<p className="py-8 text-center text-muted-foreground">工作区没有改动</p>
 										) : null}
 									</div>
-								</ScrollArea>
+								</div>
 							</div>
 							<div className="shrink-0 rounded-lg border bg-muted/20 p-2">
 								<Textarea
@@ -501,7 +512,16 @@ function RepositoryMenu({
 	);
 }
 
+type GitChangeRow =
+	| { kind: "directory"; directory: GitDirectoryNode; depth: number }
+	| { kind: "file"; file: GitFileStatus; depth: number };
+
+function gitRowKey(row: GitChangeRow): string {
+	return row.kind === "directory" ? row.directory.path + "/" : row.file.path;
+}
+
 function GitFileSection({
+	scrollRef,
 	label,
 	files,
 	mode,
@@ -513,6 +533,7 @@ function GitFileSection({
 	onPrimary,
 	onDiscard,
 }: {
+	scrollRef: RefObject<HTMLDivElement | null>;
 	label: string;
 	files: GitFileStatus[];
 	mode: "staged" | "unstaged";
@@ -524,7 +545,24 @@ function GitFileSection({
 	onPrimary: (paths: string[]) => void;
 	onDiscard?: (path: string) => void;
 }) {
-	const tree = useMemo(() => buildGitTree(files), [files]);
+	const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+	const tree = useMemo(() => viewMode === "tree" ? buildGitTree(files) : undefined, [files, viewMode]);
+	const rows = useMemo(() => {
+		const result: GitChangeRow[] = [];
+		const visit = (directory: GitDirectoryNode | undefined, depth: number) => {
+			if (directory) {
+				const children = [...directory.directories.values()].sort((a, b) => a.name.localeCompare(b.name));
+				for (const child of children) {
+					result.push({ kind: "directory", directory: child, depth });
+					if (!collapsed.has(child.path)) visit(child, depth + 1);
+				}
+			}
+			for (const file of (directory?.files ?? files).slice().sort((a, b) => a.path.localeCompare(b.path)))
+				result.push({ kind: "file", file, depth });
+		};
+		visit(tree, 0);
+		return result;
+	}, [collapsed, files, tree]);
 	return (
 		<section className="grid gap-1">
 			<div className="flex h-7 items-center justify-between gap-2 px-1">
@@ -544,103 +582,35 @@ function GitFileSection({
 					</Button>
 				) : null}
 			</div>
-			{files.length === 0 ? (
-				<p className="px-2 py-3 text-center text-xs text-muted-foreground">没有{label}</p>
-			) : viewMode === "tree" ? (
-				<GitDirectoryTree
-					directory={tree}
-					mode={mode}
-					repositoryPath={repositoryPath}
-					stats={stats}
-					busy={busy}
-					onOpen={onOpen}
-					onPrimary={(path) => onPrimary([path])}
-					onDiscard={onDiscard}
-				/>
-			) : (
-				files
-					.slice()
-					.sort((left, right) => left.path.localeCompare(right.path))
-					.map((file) => (
-						<GitFileRow
-							key={file.path}
-							file={file}
-							mode={mode}
-							showPath
-							stats={stats[gitFileStatsKey(repositoryPath, file.path)]}
-							busy={busy}
-							onOpen={() => onOpen(file.path)}
-							onPrimary={() => onPrimary([file.path])}
-							onDiscard={onDiscard ? () => onDiscard(file.path) : undefined}
-						/>
-					))
-			)}
+			<VirtualList items={rows} scrollRef={scrollRef} getKey={gitRowKey} estimateSize={() => 28} gap={2}
+				renderItem={(row) => {
+					const style = { paddingLeft: row.depth * 12 };
+					if (row.kind === "directory") {
+						const { path, name } = row.directory;
+						return <div style={style}>
+							<Button variant="ghost" aria-expanded={!collapsed.has(path)}
+								className="group h-7 w-full min-w-0 justify-start gap-1.5 px-2 text-left !text-xs !leading-4"
+								onClick={() => setCollapsed((current) => {
+									const next = new Set(current);
+									if (!next.delete(path)) next.add(path);
+									return next;
+								})}>
+								<ChevronRight className="size-3.5 shrink-0 text-muted-foreground transition-transform group-aria-expanded:rotate-90" />
+								<Folder className="size-3.5 shrink-0 text-muted-foreground" />
+								<span className="min-w-0 truncate font-mono">{name}</span>
+							</Button>
+						</div>;
+					}
+					const { file } = row;
+					return <div style={style}>
+						<GitFileRow file={file} mode={mode} showPath={viewMode === "list"}
+							stats={stats[gitFileStatsKey(repositoryPath, file.path)]} busy={busy}
+							onOpen={() => onOpen(file.path)} onPrimary={() => onPrimary([file.path])}
+							onDiscard={onDiscard ? () => onDiscard(file.path) : undefined} />
+					</div>;
+				}}
+			/>
 		</section>
-	);
-}
-
-function GitDirectoryTree({
-	directory,
-	mode,
-	repositoryPath,
-	stats,
-	busy,
-	onOpen,
-	onPrimary,
-	onDiscard,
-}: {
-	directory: GitDirectoryNode;
-	mode: "staged" | "unstaged";
-	repositoryPath: string;
-	stats: WorkbenchState["gitFileStats"];
-	busy: boolean;
-	onOpen: (path: string) => void;
-	onPrimary: (path: string) => void;
-	onDiscard?: (path: string) => void;
-}) {
-	const directories = [...directory.directories.values()].sort((left, right) => left.name.localeCompare(right.name));
-	const files = directory.files.slice().sort((left, right) => left.path.localeCompare(right.path));
-	return (
-		<div className="grid gap-0.5">
-			{directories.map((child) => (
-				<Collapsible key={child.path} defaultOpen>
-					<CollapsibleTrigger asChild>
-						<Button
-							className="group h-7 w-full min-w-0 justify-start gap-1.5 px-2 text-left !text-xs !leading-4"
-							variant="ghost"
-						>
-							<ChevronRight className="size-3.5 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-90" />
-							<Folder className="size-3.5 shrink-0 text-muted-foreground" />
-							<span className="min-w-0 truncate font-mono">{child.name}</span>
-						</Button>
-					</CollapsibleTrigger>
-					<CollapsibleContent className="pl-3">
-						<GitDirectoryTree
-							directory={child}
-							mode={mode}
-							repositoryPath={repositoryPath}
-							stats={stats}
-							busy={busy}
-							onOpen={onOpen}
-							onPrimary={onPrimary}
-							onDiscard={onDiscard}
-						/>
-					</CollapsibleContent>
-				</Collapsible>
-			))}
-			{files.map((file) => (
-				<GitFileRow
-					key={file.path}
-					file={file}
-					mode={mode}
-					stats={stats[gitFileStatsKey(repositoryPath, file.path)]}
-					busy={busy}
-					onOpen={() => onOpen(file.path)}
-					onPrimary={() => onPrimary(file.path)}
-					onDiscard={onDiscard ? () => onDiscard(file.path) : undefined}
-				/>
-			))}
-		</div>
 	);
 }
 
@@ -731,9 +701,10 @@ function GitHistoryPanel({
 	history: WorkbenchState["gitHistory"];
 	commit: WorkbenchState["gitCommit"];
 }) {
+	const scrollRef = useRef<HTMLDivElement>(null);
 	return (
 		<div className="h-full min-h-0 overflow-hidden rounded-lg border bg-background">
-			<ScrollArea className="h-full w-full">
+			<div ref={scrollRef} className="h-full w-full overflow-auto">
 				<div className="grid gap-2 p-2">
 					{commit ? (
 						<Card className="gap-0 py-0 shadow-none">
@@ -754,10 +725,11 @@ function GitHistoryPanel({
 									<p className="whitespace-pre-wrap text-xs leading-5">{commit.body.trim()}</p>
 								) : null}
 								<div className="grid gap-0.5 border-t pt-2">
-									{commit.files.map((file) => (
+									<VirtualList items={commit.files} getKey={(file) => file.path} scrollRef={scrollRef}
+										estimateSize={() => 28} gap={2} renderItem={(file) => (
 										<Button
 											key={`${commit.hash}:${file.path}`}
-											className="h-7 min-w-0 justify-start gap-2 px-2 font-mono !text-xs"
+											className="h-7 w-full min-w-0 justify-start gap-2 px-2 font-mono !text-xs"
 											variant="ghost"
 											onClick={() => void actions.loadGitCommit(commit.hash, repositoryPath, file.path)}
 										>
@@ -772,7 +744,7 @@ function GitHistoryPanel({
 												</span>
 											)}
 										</Button>
-									))}
+									)} />
 								</div>
 							</CardContent>
 						</Card>
@@ -782,11 +754,12 @@ function GitHistoryPanel({
 							正在读取提交
 						</div>
 					) : null}
-					{history?.commits.map((item) => (
+					{history && <VirtualList items={history.commits} getKey={(item) => item.hash} scrollRef={scrollRef}
+						estimateSize={() => 54} gap={8} renderItem={(item) => (
 						<Button
 							key={item.hash}
 							className={cn(
-								"h-auto min-w-0 items-start justify-start gap-2 px-2 py-2 text-left",
+								"h-auto w-full min-w-0 items-start justify-start gap-2 px-2 py-2 text-left",
 								commit?.hash === item.hash && "bg-accent",
 							)}
 							variant="ghost"
@@ -802,7 +775,7 @@ function GitHistoryPanel({
 								</span>
 							</span>
 						</Button>
-					))}
+					)} />}
 					{state.gitHistoryLoading ? (
 						<div className="flex items-center justify-center gap-2 py-5 text-muted-foreground">
 							<LoaderCircle className="size-3.5 animate-spin" />
@@ -821,7 +794,7 @@ function GitHistoryPanel({
 						</Button>
 					) : null}
 				</div>
-			</ScrollArea>
+			</div>
 		</div>
 	);
 }

@@ -15,6 +15,7 @@ import {
 	FolderIcon,
 	GitBranchIcon,
 	ImagesIcon,
+	LayersIcon,
 	LoaderCircleIcon,
 	PackageIcon,
 	PencilIcon,
@@ -462,7 +463,34 @@ function ToolDiffOutput({
 	);
 }
 
-export type ToolActivityKind = "read" | "command" | "mutation";
+export type ToolActivityKind = "read" | "command" | "mutation" | "summary";
+
+const summaryTools = new Set(["read", "edit", "write", "apply_patch", "bash", "find", "grep", "web_search", "ls"]);
+
+export function isSummaryActivity(tool: ToolBatchTool): boolean {
+	return summaryTools.has(tool.name) && !tool.images?.length && !skillNameFromTool(tool);
+}
+
+function activitySummary(tools: readonly ToolBatchTool[]): string {
+	const active = tools.find((tool) => !isToolComplete(tool));
+	if (active) return toolRowTitle(active);
+	const counts = new Map<string, Set<string>>();
+	for (const tool of tools) {
+		if (tool.state !== "output-available") continue;
+		const action = tool.name === "read" ? "读取" : tool.name === "edit" || tool.name === "write" || tool.name === "apply_patch" ? "编辑"
+			: tool.name === "bash" && commandPresentation(toolTitle(tool)).icon !== "search" ? "执行" : tool.name === "ls" ? "列出目录" : "搜索";
+		const targets = counts.get(action) ?? new Set<string>();
+		if (action === "读取" || action === "编辑") for (const path of activityPaths(tool)) targets.add(path);
+		else targets.add(tool.id);
+		counts.set(action, targets);
+	}
+	const labels = [...counts].map(([action, targets]) => {
+		const unit = action === "读取" || action === "编辑" ? "个文件" : action === "执行" ? "条命令" : "次";
+		return `${action}了 ${targets.size} ${unit}`;
+	});
+	if (counts.size === 0 && tools[0]) return toolRowTitle(tools[0]);
+	return labels.join("、");
+}
 
 export function toolBatchActivityPresentation(tools: readonly ToolBatchTool[]): { kind?: ToolActivityKind; repeatedFileReads: boolean } {
 	const ordinaryReads = tools.length > 1 && tools.every((tool) => tool.name === "read" && !tool.images?.length && !skillNameFromTool(tool));
@@ -659,15 +687,17 @@ export function ToolActivityGroup({
 	onCollapseComplete?: () => void;
 }) {
 	const active = tools.some((tool) => tool.state === "input-available");
-	const label = toolActivityBatchLabel(tools, kind);
+	const label = kind === "summary" ? activitySummary(tools) : toolActivityBatchLabel(tools, kind);
 	const status = toolBatchStatusLabel(tools);
 	const firstCommand = tools[0] ? toolTitle(tools[0]) : undefined;
 	const sharedCommand = kind === "command" && firstCommand && tools.every(
 		(tool) => commandPresentation(toolTitle(tool)).icon === commandPresentation(firstCommand).icon,
 	) ? firstCommand : undefined;
 	const headerIcon = active
-		? <LoaderCircleIcon className="size-4 animate-spin text-primary" />
-		: kind === "command"
+		? <LoaderCircleIcon className={kind === "summary" ? "size-4 animate-spin text-muted-foreground motion-reduce:animate-none" : "size-4 animate-spin text-primary"} />
+		: kind === "summary" && tools.some((tool) => tool.name === "edit" || tool.name === "write" || tool.name === "apply_patch")
+			? <LayersIcon className="size-4" />
+		: kind === "command" || (kind === "summary" && tools[0]?.name === "bash")
 			? toolIcon("bash", "size-4", false, false, sharedCommand)
 			: kind === "mutation"
 				? <PencilIcon className="size-4 text-muted-foreground" />
@@ -679,15 +709,15 @@ export function ToolActivityGroup({
 					{...headerProps}
 					aria-label={`${label}，${status}，${open ? "收起" : "展开"}`}
 					data-transcript-resize-anchor
-					className="flex min-h-7 w-full items-center gap-1.5 rounded-md px-1 py-0.5 text-left text-sm transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+					className="conversation-activity-row w-full min-w-0 rounded-md text-left transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 					type="button"
 				>
 					{headerIcon}
-					<span className="min-w-0 flex-1 truncate font-mono text-[13px] text-foreground" title={label}>{label}</span>
+					<span className="min-w-0 truncate" title={label}>{label}</span>
 					<span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
-						{toolStatusIndicator(batchState(tools))}
-						<span className="text-xs text-muted-foreground">{status}</span>
-						<ChevronDownIcon className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]/tool-activity:rotate-180" />
+						{kind !== "summary" && toolStatusIndicator(batchState(tools))}
+						{(kind !== "summary" || (batchState(tools) !== "output-available" && !active)) && <span className="text-xs">{status}</span>}
+						<ChevronDownIcon className="size-3.5 shrink-0 -rotate-90 text-muted-foreground transition-transform group-data-[state=open]/tool-activity:rotate-0" />
 					</span>
 				</button>
 			</CollapsibleTrigger>

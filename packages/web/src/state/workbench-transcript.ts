@@ -192,16 +192,24 @@ export function useWorkbenchTranscript({
 		prefetched.current = undefined;
 		if (!state.connected || !state.sessionReady || !state.sessionId || !state.transcriptPageLoaded ||
 			state.transcriptLoading || state.loadingEarlier || state.transcriptError || !state.hasMorePrevious || !state.previousCursor) return;
-		// 只预读一页，不提交状态或递归翻页；读取失败留给用户实际加载时重试。
-		const entry = {
-			key: JSON.stringify([selectionRef.current, state.sessionId, state.previousCursor, state.transcriptGeneration]),
-			page: readPage(state.sessionId, state.previousCursor),
+		// 快速切换时不为途经的每个会话下载历史页。用户主动向上翻页仍立即读取。
+		const { sessionId, previousCursor, transcriptGeneration } = state;
+		const selection = selectionRef.current;
+		const timer = window.setTimeout(() => {
+			if (selectionRef.current !== selection || stateRef.current.previousCursor !== previousCursor) return;
+			const entry = {
+				key: JSON.stringify([selection, sessionId, previousCursor, transcriptGeneration]),
+				page: readPage(sessionId, previousCursor),
+			};
+			prefetched.current = entry;
+			void entry.page.catch(() => {
+				if (prefetched.current === entry) prefetched.current = undefined;
+			});
+		}, 750);
+		return () => {
+			window.clearTimeout(timer);
+			prefetched.current = undefined;
 		};
-		prefetched.current = entry;
-		void entry.page.catch(() => {
-			if (prefetched.current === entry) prefetched.current = undefined;
-		});
-		return () => { if (prefetched.current === entry) prefetched.current = undefined; };
 	}, [readPage, state.connected, state.sessionReady, state.sessionId, state.transcriptGeneration,
 		state.transcriptPageLoaded, state.transcriptLoading, state.loadingEarlier, state.transcriptError,
 		state.hasMorePrevious, state.previousCursor]);

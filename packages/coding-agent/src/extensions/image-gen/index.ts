@@ -25,12 +25,12 @@ import { detectSupportedImageMimeTypeFromFile } from "../../utils/mime.ts";
 
 const MAX_EDIT_IMAGES = 5;
 const IMAGE_PROVIDER_ORDER = ["openai-codex", "openai", "openrouter"] as const;
-const IMAGE_MODEL_IDS = ["gpt-image-1", "gpt-image-2", "gpt-image-2.5-flare", "gpt-image-2.5-sunburst"] as const;
+
 const OPENAI_COMPATIBLE_IMAGE_APIS = new Set<Api>(["openai-completions", "openai-responses"]);
 const CONTENT_POLICY_ERROR = /content[_ -]?policy|content[_ -]?filter|moderation|safety system|safety violation/i;
 
 type ImageProviderId = (typeof IMAGE_PROVIDER_ORDER)[number];
-type ImageModelId = (typeof IMAGE_MODEL_IDS)[number];
+type ImageModelId = string;
 
 const IMAGE_MODEL_NAMES: Record<ImageModelId, string> = {
 	"gpt-image-1": "GPT Image 1",
@@ -63,24 +63,12 @@ const imageGenSchema = Type.Object(
 	{
 		prompt: Type.String({ description: "Complete image generation or editing prompt." }),
 		model: Type.Optional(
-			Type.Union(
-				[
-					Type.Literal("auto"),
-					Type.Literal("gpt-image-1"),
-					Type.Literal("gpt-image-2"),
-					Type.Literal("gpt-image-2.5-flare"),
-					Type.Literal("gpt-image-2.5-sunburst"),
-				],
-				{
-					description:
-						"Image model. Default: auto. Flare is the normal fast model; Sunburst is for precision-sensitive work; GPT Image 2 is compatibility-only unless explicitly requested.",
-				},
-			),
+			Type.String({ minLength: 1, description: "Exact image model ID or auto for the configured profile." }),
 		),
 		profile: Type.Optional(
 			Type.Union([Type.Literal("fast"), Type.Literal("standard"), Type.Literal("precision")], {
 				description:
-					"Selection profile used when model is auto. fast and standard select Flare; precision selects Sunburst. Defaults to precision for edits and standard for new images.",
+					"Configured model order for automatic selection. Defaults to precision for edits and standard for new images.",
 			}),
 		),
 		referenced_image_paths: Type.Optional(
@@ -114,7 +102,7 @@ export interface ImageGenDetails {
 }
 
 function imageModelId(provider: ImageProviderId, modelId: ImageModelId): string {
-	return provider === "openrouter" ? `openai/${modelId}` : modelId;
+	return provider === "openrouter" && !modelId.includes("/") ? `openai/${modelId}` : modelId;
 }
 
 function createCompatibleImageModel(
@@ -124,7 +112,7 @@ function createCompatibleImageModel(
 ): ImagesModel<ImagesApi> {
 	return {
 		id: imageModelId(provider, modelId),
-		name: IMAGE_MODEL_NAMES[modelId],
+		name: IMAGE_MODEL_NAMES[modelId] ?? modelId,
 		api: provider === "openrouter" ? "openrouter-images" : "openai-images",
 		provider,
 		baseUrl,
@@ -154,10 +142,12 @@ function activeImageBaseUrl(model: Model<Api>, provider: ImageProviderId, resolv
 	return normalized.endsWith("/codex") ? normalized : `${normalized}/codex`;
 }
 
-function resolveImageModelSelection(input: ImageGenInput, mode: ImageMode): ImageModelSelection {
+function resolveImageModelSelection(input: ImageGenInput, mode: ImageMode, ctx: ExtensionContext): ImageModelSelection {
 	const requestedModel = input.model ?? "auto";
 	const profile = input.profile ?? (mode === "edit" ? "precision" : "standard");
 	if (requestedModel !== "auto") return { requestedModel, profile, modelIds: [requestedModel] };
+	const configured = ctx.modelRegistry.getImageModelProfiles?.()?.[profile];
+	if (configured?.length) return { requestedModel, profile, modelIds: configured };
 	const primary = profile === "precision" ? "gpt-image-2.5-sunburst" : "gpt-image-2.5-flare";
 	return { requestedModel, profile, modelIds: [primary, "gpt-image-2"] };
 }
@@ -303,7 +293,7 @@ async function generateWithProviderFallback(
 	const configured = ctx.modelRegistry.getImageModelProviders?.() ?? {};
 	for (const modelId of selection.modelIds) {
 		const configuredProvider = configured[modelId];
-		if (configuredProvider) {
+		if (configuredProvider && configuredProvider !== "__follow_current_image_provider__") {
 			configuredCandidates++;
 			const candidate = await getConfiguredImageCandidate(ctx, configuredProvider, modelId, failures);
 			if (!candidate) continue;
@@ -446,13 +436,13 @@ export function createImageGenToolDefinition(): ToolDefinition<typeof imageGenSc
 		name: "image_gen",
 		label: "image_gen",
 		description:
-			"Generate a raster image or edit local/recent images. Supports automatic, Flare, Sunburst, and GPT Image 2 model selection, then saves the result locally.",
+			"Generate or edit a raster image using a configured profile or an explicit model ID and save the result locally.",
 		promptSnippet: "Generate or edit raster images with deterministic image-model selection.",
 		promptGuidelines: [
 			"Use image_gen for AI-created raster images; use native code or existing vector assets when they fit better.",
-			"For model=auto, use profile=fast or standard for normal Flare generation and profile=precision for Sunburst precision work.",
+			"Use model=auto to follow the configured fast, standard or precision profile unless a model is explicitly requested.",
 			"Use precision for invariant-sensitive edits, identity preservation, exact text/layout, complex compositing, or explicit highest-fidelity requests.",
-			"Use gpt-image-2 only when the user explicitly requests it; automatic selection may use it as a compatibility fallback.",
+			"Use the exact requested model ID when a model is specified.",
 			"For a new image, omit reference fields; if the provider requires all schema fields, use referenced_image_paths=[] and num_last_images_to_include=0.",
 			"For project assets, copy the selected generated image into the workspace before finishing.",
 		],
@@ -462,7 +452,7 @@ export function createImageGenToolDefinition(): ToolDefinition<typeof imageGenSc
 			if (!prompt) throw new Error("prompt must not be empty.");
 			signal?.throwIfAborted();
 			const mode = plannedMode(input);
-			const selection = resolveImageModelSelection(input, mode);
+			const selection = resolveImageModelSelection(input, mode, ctx);
 			const progressDetails: ImageGenDetails = {
 				provider: "",
 				model: selection.modelIds[0],

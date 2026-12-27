@@ -344,7 +344,7 @@ export type GatewayEvent =
 	| { type: "session_lease"; sessionId: string; lease: WebLease }
 	| { type: "model_catalog_changed"; revision: number }
 	| { type: "project_files_changed"; projectId: string; paths: string[] }
-	| { type: "sessions_changed"; projectId?: string }
+	| { type: "sessions_changed"; projectId?: string; addedSessionIds?: string[] }
 	| { type: "session_result"; result: SessionResultState }
 	| {
 			type: "room_updated";
@@ -456,6 +456,7 @@ export interface WebProviderModelInput {
 	thinkingLevelMap?: Partial<Record<WebThinkingLevel, string | null>>;
 	input: ("text" | "image")[];
 	resetOverride?: boolean;
+	contextWindows?: number[];
 	contextWindow?: number;
 	maxTokens?: number;
 }

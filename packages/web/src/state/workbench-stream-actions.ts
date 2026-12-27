@@ -528,6 +528,11 @@ export function useWorkbenchStreamActions({
 			}
 			if (event.type === "sessions_changed") {
 				if (event.projectId) {
+					// A directory notification can follow the create response that already inserted these rows.
+					if (event.addedSessionIds?.length) {
+						const project = stateRef.current.projects.find((item) => item.id === event.projectId);
+						if (project && event.addedSessionIds.every((id) => project.sessions.some((session) => session.id === id))) return;
+					}
 					void refreshProjectSessions(event.projectId).catch((error) => showToast(errorMessage(error), "error"));
 				} else {
 					void refreshBootstrap().catch((error) => showToast(errorMessage(error), "error"));
@@ -931,9 +936,7 @@ export function useWorkbenchStreamActions({
 			!cached.detail.sessionReady || !cached.detail.transcriptPageLoaded || !cached.detail.lease ||
 			cached.detail.readOnly || current.sessionId !== sessionId) return false;
 		const events = cached.pendingEvents;
-		cached.pendingEvents = [];
-		cached.subscription = undefined;
-		cached.bytes = cached.detailBytes;
+		invalidateCachedSessionSubscription(sessionId, cached, false);
 		updateState((value) => ({ ...value, lease: cached.detail.lease, readOnly: false, statusText: cached.detail.statusText }));
 		for (const event of events) handleEvent(event);
 		flushPendingTextProgress();

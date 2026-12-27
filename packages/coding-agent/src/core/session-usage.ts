@@ -84,9 +84,8 @@ export class SessionUsageTracker {
 			this.speedMs = 0;
 		}
 		if (count !== this.entryCount) {
-			const entries = manager.getEntries();
-			for (let index = this.entryCount; index < entries.length; index++) {
-				const entry = entries[index];
+			const entries = manager.getEntries(this.entryCount);
+			for (const entry of entries) {
 				let usage: Usage | undefined;
 				if (entry.type === "usage" || entry.type === "compaction" || entry.type === "branch_summary")
 					usage = entry.usage;
@@ -114,7 +113,7 @@ export class SessionUsageTracker {
 					}
 				}
 			}
-			this.entryCount = entries.length;
+			this.entryCount = count;
 			this.lastEntry = entries.at(-1);
 		}
 		const totals = { ...this.totals };

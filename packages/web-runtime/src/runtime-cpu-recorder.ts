@@ -8,7 +8,7 @@ import type { ServiceEventFields } from "./service-event-log.ts";
 
 const compress = promisify(gzip);
 const PROFILE_DELAY_THRESHOLD_MS = 1_000;
-const MAX_SAVED_PROFILES = 16;
+const MAX_SAVED_PROFILES = 4;
 // 三个 10 秒采样间隔仍未完成轮转时，提示检查轮转；不改变采样或服务生命周期。
 const CHECKPOINT_STALL_THRESHOLD_MS = 30_000;
 /** Keep the preceding CPU window, not a profile started after the stall has ended. */
@@ -62,7 +62,12 @@ export function createServiceCpuRecorder(
 				await mkdir(directory, { recursive: true });
 				const name = `${component}-cpu-${windowEndedAt.replaceAll(":", "-")}-${process.pid}-${randomUUID()}.cpuprofile.gz`;
 				const path = join(directory, name);
-				await writeFile(path, await compress(JSON.stringify(profile)));
+				const compressed = await compress(JSON.stringify(profile));
+				if (compressed.byteLength > 8 * 1024 ** 2) {
+					report("cpu_profile_too_large", { bytes: compressed.byteLength });
+					return;
+				}
+				await writeFile(path, compressed);
 				health.lastSavedProfile = path;
 				health.lastSavedAt = new Date().toISOString();
 				report("cpu_profile_saved", {

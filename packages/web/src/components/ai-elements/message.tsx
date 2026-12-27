@@ -15,6 +15,7 @@ import { cn } from "@/lib/utils";
 import { projectCodeHighlighter } from "@/lib/code-highlighter";
 import { isExternalResourceLink, isLocalResourcePath, resolveResourcePath } from "@/lib/resource-path";
 import type { UIMessage } from "ai";
+import type { Element, Root } from "hast";
 import { cjk } from "@streamdown/cjk";
 import { math } from "@streamdown/math";
 import { mermaid } from "@streamdown/mermaid";
@@ -359,7 +360,22 @@ type ResourcePathContextValue = {
 
 const ResourcePathContext = createContext<ResourcePathContextValue>({});
 
-const messageRehypePlugins = [defaultRehypePlugins.raw, defaultRehypePlugins.sanitize];
+// Normalize agent file URLs before sanitize drops their src/href. Leave code and ordinary URLs untouched.
+function localResourceUrls() {
+	return function visit(parent: Root | Element): void {
+		for (const node of parent.children) {
+			if (node.type !== "element") continue;
+			const key = node.tagName === "img" ? "src" : node.tagName === "a" ? "href" : undefined;
+			if (key) {
+				const url = node.properties[key];
+				if (typeof url === "string") node.properties[key] = url.replace(/^(?:sandbox:|file:\/\/)(?=\/(?!\/))/iu, "");
+			}
+			if (node.children.length) visit(node);
+		}
+	};
+}
+
+const messageRehypePlugins = [defaultRehypePlugins.raw, localResourceUrls, defaultRehypePlugins.sanitize];
 
 function messageRehypePluginsFor(callerPlugins: MessageResponseProps["rehypePlugins"]): NonNullable<MessageResponseProps["rehypePlugins"]> {
 	return callerPlugins ?? messageRehypePlugins;

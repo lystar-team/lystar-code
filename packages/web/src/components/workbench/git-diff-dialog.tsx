@@ -1,8 +1,10 @@
 import type * as Monaco from "monaco-editor/editor/editor.api.js";
 import { GitCompare, LoaderCircle } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { monacoLanguageForPath } from "./file-language";
 import { ensureMonacoLanguage, loadMonacoRuntime, setMonacoTheme } from "./monaco-runtime";
+import { CodeBlockCopyButton, CodeBlockDownloadButton, shouldHighlightDiffCode } from "../ai-elements/code-block";
+import { VirtualList } from "../ui/virtual-list";
 import { CodeBlockView } from "./code-block-view";
 import type { WorkbenchState } from "../../state/use-workbench";
 import { Badge } from "../ui/badge";
@@ -86,6 +88,10 @@ function MonacoDiffViewer({
 				if (!disposed) setDiffReady(true);
 			});
 			editor.setModel({ original: originalModel, modified: modifiedModel });
+			// DiffEditor disables both minimaps when constructing its child editors.
+			editor.getModifiedEditor().updateOptions({
+				minimap: { enabled: true, side: "right", maxColumn: 100, renderCharacters: false, showSlider: "mouseover" },
+			});
 			setMonacoTheme(monaco, dark);
 			setLanguageReady(true);
 			sharedDiffEditor = editor;
@@ -119,6 +125,49 @@ function MonacoDiffViewer({
 			) : null}
 		</div>
 	);
+}
+
+function TextDiff({ code }: { code: string }) {
+	const lines = useMemo(() => shouldHighlightDiffCode(code) ? undefined : code.split("\n"), [code]);
+	const [jump, setJump] = useState<{ key: string; request: number }>();
+	const overview = useRef<HTMLCanvasElement>(null);
+	useEffect(() => {
+		const canvas = overview.current;
+		const context = canvas?.getContext("2d");
+		if (!lines || !canvas || !context) return;
+		context.clearRect(0, 0, canvas.width, canvas.height);
+		const scale = canvas.height / lines.length;
+		lines.forEach((line, index) => {
+			if (line[0] !== "+" && line[0] !== "-") return;
+			context.fillStyle = line[0] === "+" ? "#16a34a99" : "#dc262699";
+			context.fillRect(line[0] === "+" ? 4 : 0, Math.floor(index * scale), 4, Math.ceil(scale));
+		});
+	}, [lines]);
+	if (!lines) return <div className="h-full overflow-auto p-3 sm:p-4">
+		<CodeBlockView code={code} language="diff" embedded wrap />
+	</div>;
+	return <div className="flex h-full min-h-0 flex-col">
+		<div className="flex shrink-0 justify-end gap-1 border-b px-3 py-1">
+			<CodeBlockDownloadButton code={code} aria-label="下载差异" filename="changes.diff" />
+			<CodeBlockCopyButton code={code} aria-label="复制差异" />
+		</div>
+		<div className="flex min-h-0 flex-1">
+		<VirtualList className="min-h-0 flex-1 font-mono text-[13px] leading-5" items={lines} scrollToKey={jump?.key} scrollRequestId={jump?.request}
+			getKey={(_, index) => String(index)} estimateSize={() => 20}
+			renderItem={(line) => {
+				const color = line.startsWith("@@") || line.startsWith("+++ ") || line.startsWith("--- ")
+					? "bg-muted text-muted-foreground" : line.startsWith("+") ? "bg-emerald-500/10"
+						: line.startsWith("-") ? "bg-red-500/10" : "";
+				return <div className={"min-h-5 whitespace-pre-wrap px-3 [overflow-wrap:anywhere] " + color}>{line}</div>;
+			}} />
+		<canvas ref={overview} width={8} height={1024} aria-hidden="true" title="点击跳转到差异位置" className="h-full w-3 cursor-pointer bg-muted/40"
+			onClick={(event) => {
+				const bounds = event.currentTarget.getBoundingClientRect();
+				const index = Math.min(lines.length - 1, Math.floor((event.clientY - bounds.top) / bounds.height * lines.length));
+				setJump((previous) => ({ key: String(index), request: (previous?.request ?? 0) + 1 }));
+			}} />
+		</div>
+	</div>;
 }
 
 export function GitDiffDialog({ state, actions }: { state: WorkbenchState; actions: WorkbenchActions }) {
@@ -174,8 +223,8 @@ export function GitDiffDialog({ state, actions }: { state: WorkbenchState; actio
 							dark={dark}
 						/>
 					) : diff ? (
-						<div className="h-full overflow-auto rounded-lg border border-border/60 bg-background p-3 sm:p-4">
-							<CodeBlockView code={diff.diff || "没有差异"} language="diff" embedded wrap />
+						<div className="h-full overflow-hidden rounded-lg border border-border/60 bg-background">
+							<TextDiff key={diff.path} code={diff.diff || "没有差异"} />
 						</div>
 					) : null}
 				</div>

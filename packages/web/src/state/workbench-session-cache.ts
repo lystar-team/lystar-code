@@ -86,16 +86,35 @@ export type CachedSessionDetail = {
 	detail: SessionDetailCache;
 	bytes: number;
 	detailBytes: number;
-	subscription?: { socket: WebSocket; seq: number };
+	subscription?: { socket: WebSocket; seq: number; idle?: boolean };
+	idleTimer?: number;
 	pendingEvents: GatewayEvent[];
 };
+
+// 只短时保留最近两个空闲 Worker，历史窗口仍使用独立的数量和字节预算。
+const IDLE_SESSION_LIMIT = 2;
+const IDLE_SESSION_MS = 90_000;
+const releases = new Map<string, Promise<void>>();
+
+export function releaseIdleSession(sessionId: string): void {
+	if (releases.has(sessionId)) return;
+	const pending = webApi.release(sessionId).catch(() => {}).finally(() => releases.delete(sessionId));
+	releases.set(sessionId, pending);
+}
+
+export function pendingSessionRelease(sessionId: string): Promise<void> | undefined {
+	return releases.get(sessionId);
+}
 
 export function invalidateCachedSessionSubscription(
 	sessionId: string,
 	entry: CachedSessionDetail,
 	unsubscribe = true,
 ): void {
+	if (entry.idleTimer !== undefined) window.clearTimeout(entry.idleTimer);
+	entry.idleTimer = undefined;
 	const socket = entry.subscription?.socket;
+	if (unsubscribe && entry.subscription?.idle && socket?.readyState === WebSocket.OPEN) releaseIdleSession(sessionId);
 	if (unsubscribe && socket?.readyState === WebSocket.OPEN) webApi.unsubscribeSession(socket, sessionId);
 	entry.subscription = undefined;
 	entry.pendingEvents = [];
@@ -174,6 +193,7 @@ export function cacheSessionDetail(
 	sessionId: string,
 	detail: SessionDetailCache,
 	subscription?: CachedSessionDetail["subscription"],
+	selectedSessionId?: string,
 ): void {
 	cache.delete(sessionId);
 	const { transcript, ...rest } = detail;
@@ -191,6 +211,15 @@ export function cacheSessionDetail(
 	}
 	cache.set(sessionId, entry);
 	trimSessionDetailCache(cache);
+	if (!entry.subscription?.idle) return;
+	const timer = window.setTimeout(() => {
+		const current = cache.get(sessionId);
+		if (current?.idleTimer === timer) invalidateCachedSessionSubscription(sessionId, current);
+	}, IDLE_SESSION_MS);
+	entry.idleTimer = timer;
+	// 保存旧页时，目标页还没接回自己的订阅，不占后台名额。
+	const idle = [...cache].filter(([id, cached]) => id !== selectedSessionId && cached.subscription?.idle);
+	for (const [id, cached] of idle.slice(0, -IDLE_SESSION_LIMIT)) invalidateCachedSessionSubscription(id, cached);
 }
 
 export function readCachedSessionDetail(

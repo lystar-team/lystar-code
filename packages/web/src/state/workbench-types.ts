@@ -112,6 +112,17 @@ export interface WorkbenchState {
 	projectGroups: ProjectGroup[];
 	currentProjectId?: string;
 	sessionId?: string;
+	newSessionDraft?: {
+		key: string;
+		retryRequestId?: string;
+		projectId: string;
+		profileId?: string;
+		sessionId?: string;
+		startedAt: number;
+		ready: Promise<string | undefined>;
+		current: () => WorkbenchState;
+		failed?: boolean;
+	};
 	session?: WebSessionSnapshot;
 	sessionError?: string;
 	transcript: WorkbenchTranscriptItem[];
@@ -227,6 +238,7 @@ export interface WorkbenchState {
 		name: string;
 		reasoning: boolean;
 		fastModeSupported?: boolean;
+		contextWindows?: number[];
 		contextWindow: number;
 		supportedThinkingLevels: string[];
 	}>;
@@ -248,6 +260,7 @@ export interface WorkbenchState {
 		nativeSteeringOverride?: "auto" | "off" | "on" | "inherit";
 		nativeSteeringUnavailable?: boolean;
 		input: ("text" | "image")[];
+		contextWindows?: number[];
 		contextWindow: number;
 		maxTokens: number;
 		thinkingLevelMap?: Partial<
@@ -277,6 +290,7 @@ export interface WorkbenchState {
 		disabledModels: string[];
 		catalogProvider?: string;
 	}>;
+	imageModelProfiles?: Partial<Record<"fast" | "standard" | "precision", string[]>>;
 	imageModelProviders?: Record<string, string>;
 	hiddenModelProviders: string[];
 	modelSettingsLoading: boolean;

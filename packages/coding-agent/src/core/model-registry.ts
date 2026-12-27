@@ -140,6 +140,10 @@ export class ModelRegistry {
 		return this.runtime.getImageAuth(provider);
 	}
 
+	getImageModelProfiles() {
+		return this.runtime.getImageModelProfiles();
+	}
+
 	getImageModelProviders(): ReturnType<ModelRuntime["getImageModelProviders"]> {
 		return this.runtime.getImageModelProviders();
 	}

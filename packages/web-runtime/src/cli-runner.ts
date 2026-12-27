@@ -15,6 +15,7 @@ import {
 import { WebRuntimeService } from "./service.ts";
 import { closeServiceEventLog, configureServiceEventLog } from "./service-event-log.ts";
 import { runStdioRuntime } from "./stdio.ts";
+import { startToolStorage } from "./tool-storage.ts";
 import { restoreUserCommandEnvironment } from "./user-execution-environment.ts";
 
 function endpointFromArgs(args: readonly string[]): string | undefined {
@@ -54,6 +55,7 @@ export async function runWebRuntimeCli(args: readonly string[] = process.argv.sl
 	const endpoint = endpointFromArgs(args) ?? process.env.PI_WEB_RUNTIME_ENDPOINT ?? defaultRuntimeEndpoint(agentDir);
 	const startupSessionPath = process.env.PI_WEB_STARTUP_SESSION_PATH?.trim();
 	let service: WebRuntimeService | undefined;
+	let stopStorage: (() => void) | undefined;
 	let server: Server | undefined;
 	let shuttingDown = false;
 	const stopEventLoopWatch = command === "serve" ? watchRuntimeEventLoop() : undefined;
@@ -128,6 +130,7 @@ export async function runWebRuntimeCli(args: readonly string[] = process.argv.sl
 		}
 		if (command === "stdio" || command === "serve") {
 			const serviceInitStartedAt = performance.now();
+			if (command === "serve") stopStorage = await startToolStorage(agentDir);
 			service = new WebRuntimeService(new CodingAgentRuntimeAdapter({ agentDir }), {
 				agentDir,
 				journalPath: runtimeOperationJournalPath(agentDir, serviceProfile),
@@ -167,6 +170,7 @@ export async function runWebRuntimeCli(args: readonly string[] = process.argv.sl
 		clearRuntimePid(endpoint);
 		await closeServer();
 		await disposeService();
+		stopStorage?.();
 		if (command === "serve") logRuntimeConnection("service_stopped");
 		closeServiceEventLog();
 	}

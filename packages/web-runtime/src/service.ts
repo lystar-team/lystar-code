@@ -42,9 +42,10 @@ import {
 import { CollaborationWorkspaceManager } from "./collaboration-workspace.ts";
 import { logRuntimeConnection, measureRuntimePhase, measureRuntimePhaseAsync } from "./connection-log.ts";
 import { ContentStore } from "./content-store.ts";
-import { LeaseManager } from "./lease-manager.ts";
+import { type ControlLease, LeaseManager } from "./lease-manager.ts";
 import { hashOperationPayload, OperationJournal, OperationJournalCorruptError } from "./operation-journal.ts";
 import { ProjectFiles } from "./project-files.ts";
+import { RuntimeBudget } from "./resource-budget.ts";
 import { BUILTIN_SLASH_COMMANDS } from "./runtime-adapter.ts";
 import { type RuntimeReadConcurrency, resolveRuntimeReadConcurrency } from "./runtime-read-concurrency.ts";
 import { WebSessionHandoffServer } from "./session-handoff-server.ts";
@@ -402,6 +403,7 @@ export class WebRuntimeService {
 	readonly hostStartedAt = Date.now();
 	private readonly clients = new Map<string, ClientConnection>();
 	private readonly runtimes = new Map<string, RuntimeSession>();
+	private readonly budget: RuntimeBudget;
 	private readonly runtimeOpenings = new Map<string, Promise<RuntimeSession>>();
 	private readonly runtimeDisposals = new Map<string, Promise<void>>();
 	private readonly workspaceTransitions = new Map<string, Promise<unknown>>();
@@ -420,8 +422,12 @@ export class WebRuntimeService {
 	private readonly snapshotRevisions = new Map<string, number>();
 	private readonly snapshotTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	private readonly progressTimers = new Map<string, ReturnType<typeof setTimeout>>();
-	private readonly pendingProgress = new Map<string, PendingSessionProgress[]>();
+	private readonly pendingProgress = new Map<string, { entries: PendingSessionProgress[]; textBytes: number }>();
 	private readonly pendingUi = new Map<string, PendingUiRequest>();
+	private readonly deferredLeases = new WeakSet<ReturnType<LeaseManager["acquire"]>>();
+	private readonly browserLeases = new WeakSet<ControlLease>();
+	private readonly idleSince = new WeakMap<RuntimeSession, number>();
+	private executingRequests = 0;
 	private readonly leases = new LeaseManager();
 	private readonly transcriptReader: TranscriptReader;
 	private readonly sessionReadIndex: SessionReadIndex;
@@ -487,6 +493,11 @@ export class WebRuntimeService {
 		this.agentDir = options.agentDir;
 		this.sessionReadIndex = adapter.getSessionReadIndex?.() ?? new SessionReadIndex(options.agentDir);
 		this.transcriptReader = new TranscriptReader(undefined, this.sessionReadIndex);
+		this.budget = new RuntimeBudget(() => {
+			this.projectSessionSnapshots.clear();
+			this.transcriptReader.clearSearchCache();
+			this.sessionReadIndex.trimCache();
+		});
 		this.runtimeSettings = SettingsManager.create(this.agentDir, this.agentDir);
 		this.collaborationWorkspaces = new CollaborationWorkspaceManager(this.agentDir);
 		this.roomStore = new SessionRoomStore(join(this.agentDir, "host", "collaboration-rooms.jsonl"), (change) => {
@@ -519,7 +530,22 @@ export class WebRuntimeService {
 		} catch (error) {
 			if (!(error instanceof OperationJournalCorruptError)) throw error;
 		}
-		this.contentCleanupTimer = setInterval(() => this.contentStore.evictExpired(), CONTENT_CLEANUP_INTERVAL_MS);
+		if (this.persistent) {
+			void this.journal.prepare().catch((error: unknown) => {
+				logRuntimeConnection("journal_prepare_failed", {
+					error: error instanceof Error ? error.message : String(error),
+				});
+			});
+		}
+		this.contentCleanupTimer = setInterval(() => {
+			this.contentStore.evictExpired();
+			if (this.persistent)
+				void this.reclaimIdleRuntime().catch((error: unknown) => {
+					logRuntimeConnection("idle_reclaim_failed", {
+						error: error instanceof Error ? error.message : String(error),
+					});
+				});
+		}, CONTENT_CLEANUP_INTERVAL_MS);
 		this.contentCleanupTimer.unref?.();
 	}
 
@@ -851,13 +877,15 @@ export class WebRuntimeService {
 		}
 		let runtime: RuntimeSession;
 		try {
-			runtime = await this.adapter.createSession(workspace?.cwd ?? input.cwd, this.coordinatorUiHandler(), {
-				parentSession: input.parentSessionFile,
-				...(profileId ? { profileId } : {}),
-				...(collaborationTask ? { collaborationTask } : {}),
-				...(workspace ? { collaborationWorkspace: workspace } : {}),
-				...(this.adapter.getSessionDirectory ? { sessionDir: this.adapter.getSessionDirectory(input.cwd) } : {}),
-			});
+			runtime = await this.budget.open(() =>
+				this.adapter.createSession(workspace?.cwd ?? input.cwd, this.coordinatorUiHandler(), {
+					parentSession: input.parentSessionFile,
+					...(profileId ? { profileId } : {}),
+					...(collaborationTask ? { collaborationTask } : {}),
+					...(workspace ? { collaborationWorkspace: workspace } : {}),
+					...(this.adapter.getSessionDirectory ? { sessionDir: this.adapter.getSessionDirectory(input.cwd) } : {}),
+				}),
+			);
 		} catch (error) {
 			if (workspace) await this.collaborationWorkspaces.release(workspace).catch(() => {});
 			throw error;
@@ -1734,6 +1762,7 @@ export class WebRuntimeService {
 
 	async dispose(): Promise<void> {
 		this.disposed = true;
+		this.budget.close();
 		for (const connection of this.clients.values()) connection.fileAbort.abort();
 		await this.projectFiles.dispose();
 		this.coordinatorWaitAbort.abort(new DOMException("Web Runtime 已关闭，等待已取消", "AbortError"));
@@ -1770,9 +1799,10 @@ export class WebRuntimeService {
 		await Promise.allSettled(this.runtimeDisposals.values());
 		for (const controller of this.operationAbortControllers.values()) controller.abort();
 		this.operationAbortControllers.clear();
-		for (const runtime of this.runtimes.values()) await runtime.dispose();
-		this.runtimes.clear();
-		this.runtimeUnsubscribers.clear();
+		for (const [path, runtime] of this.runtimes) {
+			this.detachRuntimeProjection(path);
+			await runtime.dispose();
+		}
 		for (const request of this.pendingUi.values()) {
 			if (request.timer) clearTimeout(request.timer);
 			request.cleanup?.();
@@ -1869,8 +1899,11 @@ export class WebRuntimeService {
 				: undefined;
 		let afterResponse: (() => void) | undefined;
 		let result: JsonValue;
+		this.executingRequests++;
 		try {
 			readSignal?.throwIfAborted();
+			const activation = this.activateDeferredSession(connection, message.request);
+			if (activation) await activation;
 			const value = await this.executeCommand(
 				connection,
 				message.request,
@@ -1892,6 +1925,8 @@ export class WebRuntimeService {
 			if (readSignal?.aborted) return;
 			await connection.send({ type: "response", id: message.id, ok: false, error: protocolError(error) });
 			return;
+		} finally {
+			this.executingRequests--;
 		}
 		try {
 			if (
@@ -1911,6 +1946,40 @@ export class WebRuntimeService {
 		} catch {
 			// 回包失败时不启动 accepted operation；同一请求在重新取得租约后可安全补调度。
 		}
+	}
+
+	// Only commands addressed to a lease need an execution environment. Reads and release stay lightweight.
+	private activateDeferredSession(
+		connection: ClientConnection,
+		request: { command: string; sessionPath?: string; leaseId?: string },
+	): Promise<void> | undefined {
+		if (!request.leaseId || !request.sessionPath || request.command === "release_session") return;
+		const path = canonicalSessionPath(request.sessionPath);
+		const lease = this.leases.get(path, connection.clientInstanceId);
+		if (!lease || lease.leaseId !== request.leaseId || !this.deferredLeases.has(lease)) return;
+		return measureRuntimePhaseAsync("session.activate", { sessionPath: path }, async () => {
+			if (
+				request.command === "get_session_info" &&
+				!this.runtimeOpenings.has(path) &&
+				!(await this.budget.allowWarmup())
+			) {
+				throw Object.assign(new Error("资源紧张，跳过空会话预热"), { code: "runtime_busy", retryable: true });
+			}
+			try {
+				await this.ensureRuntime(
+					path,
+					this.createUiRequestHandler(
+						() => this.activeOperationBySession.get(path) ?? `control:${lease.leaseId}`,
+						path,
+						connection.clientInstanceId,
+					),
+				);
+				this.deferredLeases.delete(lease);
+				this.leases.assert(path, lease.leaseId, connection.clientInstanceId);
+			} finally {
+				if (!this.leases.has(path)) await this.disposeRuntimeIfUnused(path);
+			}
+		});
 	}
 
 	private async executeCommand(
@@ -2194,32 +2263,51 @@ export class WebRuntimeService {
 					command: request.command,
 					clientInstanceId: request.clientInstanceId,
 					clientRequestId: request.clientRequestId,
+
 					scope: `session-collection:${cwd}`,
 					payload: {
 						cwd,
+						...(request.deferActivation ? { deferActivation: true } : {}),
 						...(request.profileId ? { profileId: request.profileId } : {}),
 						...(request.roomAgent ? { roomAgent: true } : {}),
 					},
 					run: async () => {
+						if (
+							request.deferActivation &&
+							!request.profileId &&
+							!request.roomAgent &&
+							this.adapter.createSessionRecord
+						) {
+							const create = this.adapter.createSessionRecord.bind(this.adapter);
+							const snapshot = await measureRuntimePhaseAsync("session.create.record", { cwd }, () =>
+								create(cwd),
+							);
+							const lease = this.leases.acquire(canonicalSessionPath(snapshot.path), request.clientInstanceId);
+							this.deferredLeases.add(lease);
+							this.browserLeases.add(lease);
+							return jsonValue({ lease, snapshot });
+						}
 						let sessionPath: string | undefined;
 						const controlOperationId = `control:${request.clientInstanceId}`;
-						const runtime = await this.adapter.createSession(
-							cwd,
-							this.createUiRequestHandler(
-								() =>
-									sessionPath
-										? (this.activeOperationBySession.get(sessionPath) ?? controlOperationId)
-										: controlOperationId,
-								() => sessionPath,
-								request.clientInstanceId,
-								{ suppressInfoNotifications: request.suppressInfoNotifications === true },
+						const runtime = await this.budget.open(() =>
+							this.adapter.createSession(
+								cwd,
+								this.createUiRequestHandler(
+									() =>
+										sessionPath
+											? (this.activeOperationBySession.get(sessionPath) ?? controlOperationId)
+											: controlOperationId,
+									() => sessionPath,
+									request.clientInstanceId,
+									{ suppressInfoNotifications: request.suppressInfoNotifications === true },
+								),
+								request.profileId || request.roomAgent
+									? {
+											...(request.profileId ? { profileId: request.profileId } : {}),
+											...(request.roomAgent ? { roomAgent: true } : {}),
+										}
+									: undefined,
 							),
-							request.profileId || request.roomAgent
-								? {
-										...(request.profileId ? { profileId: request.profileId } : {}),
-										...(request.roomAgent ? { roomAgent: true } : {}),
-									}
-								: undefined,
 						);
 						sessionPath = canonicalSessionPath(runtime.sessionPath);
 						let lease: ReturnType<LeaseManager["acquire"]> | undefined;
@@ -2250,6 +2338,48 @@ export class WebRuntimeService {
 				}
 				const lease = this.leases.acquire(sessionPath, request.clientInstanceId);
 				try {
+					// A browser selection needs the indexed snapshot, not a writer or a restored Agent.
+					if (
+						request.deferActivation &&
+						this.persistent &&
+						this.startupSessionPath !== sessionPath &&
+						!this.runtimeOpenings.has(sessionPath) &&
+						!this.runtimeDisposals.has(sessionPath) &&
+						!this.sessionsInHandoff.has(sessionPath) &&
+						!this.workspaceTransitions.has(sessionPath)
+					) {
+						const header = existsSync(sessionPath) ? readSessionHeader(sessionPath) : undefined;
+						if (
+							header &&
+							!header.profile &&
+							!header.roomAgent &&
+							!header.collaborationWorkspace &&
+							!header.collaborationTask
+						) {
+							this.browserLeases.add(lease);
+							if (
+								!this.runtimes.has(sessionPath) &&
+								!this.runtimeOpenings.has(sessionPath) &&
+								!this.runtimeDisposals.has(sessionPath) &&
+								!this.adapter.isSessionWriterLocked(sessionPath)
+							) {
+								const snapshot = await this.adapter.inspectSession(sessionPath);
+								this.leases.assert(sessionPath, lease.leaseId, request.clientInstanceId);
+								if (
+									snapshot.writeAccess === "available" &&
+									!this.runtimes.has(sessionPath) &&
+									!this.runtimeOpenings.has(sessionPath) &&
+									!this.sessionsInHandoff.has(sessionPath) &&
+									!this.workspaceTransitions.has(sessionPath) &&
+									!this.sessionsBeingDeleted.has(sessionPath) &&
+									!this.adapter.isSessionWriterLocked(sessionPath)
+								) {
+									this.deferredLeases.add(lease);
+									return jsonValue({ lease, snapshot: { ...snapshot, writeAccess: "owned" } });
+								}
+							}
+						}
+					}
 					const runtime = await this.ensureRuntime(
 						sessionPath,
 						this.createUiRequestHandler(
@@ -2481,6 +2611,7 @@ export class WebRuntimeService {
 						jsonValue({
 							imageModelProviders: await this.adapter.setImageModelSettings({
 								providers: request.providers,
+								...(request.profiles ? { profiles: request.profiles } : {}),
 							}),
 						}),
 				});
@@ -3214,7 +3345,10 @@ export class WebRuntimeService {
 			case "get_git_diff":
 				return this.adapter.getGitDiff(request.cwd, request.path, request.staged, request.repositoryPath);
 			case "get_git_stats":
-				return this.adapter.getGitStats(request.cwd, request.repositoryPath);
+				return this.budget.git(
+					() => this.adapter.getGitStats(request.cwd, request.repositoryPath),
+					connection.fileAbort.signal,
+				);
 			case "get_git_branches":
 				return this.adapter.getGitBranches(request.cwd, request.repositoryPath);
 			case "get_git_history":
@@ -4040,6 +4174,10 @@ export class WebRuntimeService {
 	private async pollSessionFilesForCwd(cwd: string): Promise<void> {
 		const previous = this.watchedSessionFacts.get(cwd);
 		if (!previous) return;
+		if (!(await this.budget.allowBackground())) {
+			this.scheduleSessionFallback();
+			return;
+		}
 		this.projectSessionSnapshots.delete(cwd);
 		let sessions: Awaited<ReturnType<RuntimeAdapter["listSessions"]>>;
 		try {
@@ -4050,6 +4188,7 @@ export class WebRuntimeService {
 		const next = new Map<string, SessionFileFact>();
 		const transcriptChanges: string[] = [];
 		let sessionListChanged = false;
+		const addedSessionIds: string[] = [];
 		for (const session of sessions) {
 			const sessionPath = canonicalSessionPath(session.path);
 			const fact: SessionFileFact = {
@@ -4064,7 +4203,9 @@ export class WebRuntimeService {
 			next.set(sessionPath, fact);
 			const old = previous.get(sessionPath);
 			if (!old) {
-				sessionListChanged = true;
+				if (!fact.messageCount && !fact.name && !fact.writerLocked && addedSessionIds.length < 64)
+					addedSessionIds.push(session.id);
+				else sessionListChanged = true;
 				continue;
 			}
 			const fileChanged =
@@ -4137,7 +4278,7 @@ export class WebRuntimeService {
 			}
 			if (old.writerLocked !== fact.writerLocked) sessionListChanged = true;
 		}
-		if (next.size !== previous.size) sessionListChanged = true;
+		if (next.size !== previous.size + addedSessionIds.length) sessionListChanged = true;
 		for (const sessionPath of previous.keys()) {
 			if (next.has(sessionPath)) continue;
 			sessionListChanged = true;
@@ -4149,6 +4290,7 @@ export class WebRuntimeService {
 			await this.broadcast({ type: "transcript_changed", sessionPath });
 		}
 		if (sessionListChanged) await this.broadcast({ type: "sessions_changed", cwd });
+		else if (addedSessionIds.length) await this.broadcast({ type: "sessions_changed", cwd, addedSessionIds });
 	}
 
 	private async executeJournaledWrite(
@@ -4182,13 +4324,40 @@ export class WebRuntimeService {
 				retryable: true,
 			});
 		}
-		const accepted = this.journal.accept({
+		const entry = {
 			clientInstanceId: input.clientInstanceId,
 			clientRequestId: input.clientRequestId,
 			sessionPath: input.scope,
 			type: input.command,
 			payloadHash,
-		});
+		};
+		if (input.command === "create_session") {
+			const operation = this.journal.reserveCreation(entry);
+			const execution = this.enqueueWriteScope(input.scope, async () => {
+				await measureRuntimePhaseAsync("session.create.accept", {}, () => this.journal.startCreation(operation));
+				void this.broadcast({ type: "operation_updated", operation: this.journal.get(operation.operationId)! });
+				let result: JsonValue;
+				try {
+					result = await input.run(operation, new AbortController().signal);
+				} catch (error) {
+					const failed = await this.journal.finishCreation(operation.operationId, {
+						status: "failed",
+						error: error instanceof Error ? error.message : String(error),
+					});
+					void this.broadcast({ type: "operation_updated", operation: failed });
+					throw error;
+				}
+				const completed = await measureRuntimePhaseAsync("session.create.commit", {}, () =>
+					this.journal.finishCreation(operation.operationId, { status: "completed", result }),
+				);
+				void this.broadcast({ type: "operation_updated", operation: completed });
+				return result;
+			});
+			this.journalWritePromises.set(operation.operationId, execution);
+			void execution.finally(() => this.journalWritePromises.delete(operation.operationId)).catch(() => {});
+			return execution;
+		}
+		const accepted = this.journal.accept(entry);
 		if (input.lockSessionPath) {
 			this.activeOperationBySession.set(input.lockSessionPath, accepted.operation.operationId);
 		}
@@ -4317,7 +4486,7 @@ export class WebRuntimeService {
 	}
 
 	private isRuntimeActive(runtime: RuntimeSession): boolean {
-		const snapshot = runtime.getSnapshot("owned");
+		const snapshot = runtimeReadState(runtime);
 		return (
 			snapshot.activity === "running" ||
 			snapshot.activity === "waiting_for_input" ||
@@ -4642,6 +4811,8 @@ export class WebRuntimeService {
 		this.runtimeUnsubscribers.set(
 			sessionPath,
 			runtime.onEvent((event) => {
+				// Lease age measures client activity, not the time since the last tool finished.
+				this.idleSince.delete(runtime);
 				if (
 					event.type === "state_changed" ||
 					event.type === "entry_committed" ||
@@ -4752,9 +4923,9 @@ export class WebRuntimeService {
 			this.progressTimers.delete(sessionPath);
 		}
 		const pending = this.pendingProgress.get(sessionPath);
-		if (!pending || pending.length === 0) return;
+		if (!pending || pending.entries.length === 0) return;
 		this.pendingProgress.delete(sessionPath);
-		for (const entry of pending) {
+		for (const entry of pending.entries) {
 			void this.broadcast({ type: "session_progress", sessionPath, progress: entry.progress });
 		}
 	}
@@ -4765,17 +4936,19 @@ export class WebRuntimeService {
 			void this.broadcast({ type: "session_progress", sessionPath, progress });
 			return;
 		}
-		const pending = this.pendingProgress.get(sessionPath) ?? [];
+		let pending = this.pendingProgress.get(sessionPath);
+		if (!pending) {
+			pending = { entries: [], textBytes: 0 };
+			this.pendingProgress.set(sessionPath, pending);
+		}
 		const key = sessionProgressKey(progress);
-		const previous = pending.at(-1);
+		const previous = pending.entries.at(-1);
 		if (key && previous?.key === key) previous.progress = mergeSessionProgress(previous.progress, progress);
-		else pending.push({ key, progress });
-		this.pendingProgress.set(sessionPath, pending);
-		if (
-			pending.length >= MAX_PENDING_PROGRESS ||
-			((progress.type === "assistant_delta" || progress.type === "thinking_delta") &&
-				JSON.stringify(pending).length >= 16 * 1024)
-		) {
+		else pending.entries.push({ key, progress });
+		// Count only the incoming delta instead of serializing all accumulated text on every token.
+		if (progress.type === "assistant_delta" || progress.type === "thinking_delta")
+			pending.textBytes += Buffer.byteLength(progress.text);
+		if (pending.entries.length >= MAX_PENDING_PROGRESS || pending.textBytes >= 16 * 1024) {
 			this.flushSessionProgress(sessionPath);
 			return;
 		}
@@ -4937,12 +5110,14 @@ export class WebRuntimeService {
 					throw error;
 				}
 			}
-			const replacement = await measureRuntimePhaseAsync("session.open", { sessionPath }, () =>
-				sessionHostMode() === "worker"
-					? this.openHostedSession(sessionPath, onUiRequest, options.deferExtensionLifecycle)
-					: this.adapter.openSession(sessionPath, onUiRequest, {
-							deferExtensionLifecycle: options.deferExtensionLifecycle === true,
-						}),
+			const replacement = await this.budget.open(() =>
+				measureRuntimePhaseAsync("session.open", { sessionPath }, () =>
+					sessionHostMode() === "worker"
+						? this.openHostedSession(sessionPath, onUiRequest, options.deferExtensionLifecycle)
+						: this.adapter.openSession(sessionPath, onUiRequest, {
+								deferExtensionLifecycle: options.deferExtensionLifecycle === true,
+							}),
+				),
 			);
 			if (
 				this.disposed ||
@@ -5127,11 +5302,12 @@ export class WebRuntimeService {
 						() => this.activeOperationBySession.get(sessionPath) ?? `control:${sessionPath}`,
 						sessionPath,
 					);
-					const replacement =
+					const replacement = await this.budget.open(() =>
 						// 其他进程已持有写锁时，只需连接协作通道，无需再加载整个 Agent。
 						sessionHostMode() === "worker" && !writerLocked
-							? await this.openHostedSession(sessionPath, uiRequestHandler)
-							: await this.adapter.openSession(sessionPath, uiRequestHandler);
+							? this.openHostedSession(sessionPath, uiRequestHandler)
+							: this.adapter.openSession(sessionPath, uiRequestHandler),
+					);
 					if (this.disposed || !this.leases.has(sessionPath) || this.runtimes.has(sessionPath)) {
 						await replacement.dispose();
 						return;
@@ -5205,7 +5381,8 @@ export class WebRuntimeService {
 			this.roomDeliveryDemand.has(sessionPath) ||
 			this.leases.has(sessionPath) ||
 			this.activeOperationBySession.has(sessionPath) ||
-			runtime?.hasExternalClients?.() === true
+			runtime?.hasExternalClients?.() === true ||
+			(runtime !== undefined && runtime.isConnected?.() !== false && this.isRuntimeActive(runtime))
 		);
 	}
 
@@ -5225,6 +5402,50 @@ export class WebRuntimeService {
 		}
 	}
 
+	// Shed one local browser Agent per sweep. Keep the control lease so the next operation
+	// joins ensureRuntime's existing opening barrier instead of racing a second writer.
+	private async reclaimIdleRuntime(): Promise<void> {
+		const pressured = await this.budget.maintain();
+		if (this.disposed || this.executingRequests || this.pendingUi.size || this.runtimeDisposals.size) return;
+		const now = Date.now();
+		let oldest: { lease: ControlLease; since: number } | undefined;
+		let idle = 0;
+		for (const [path, runtime] of this.runtimes) {
+			const lease = this.leases.get(path);
+			if (!lease || !this.canSuspendBrowserSession(lease, runtime)) {
+				this.idleSince.delete(runtime);
+				continue;
+			}
+			idle++;
+			const since = Math.max(this.idleSince.get(runtime) ?? now, lease.updatedAt);
+			this.idleSince.set(runtime, since);
+			if (!oldest || since < oldest.since) oldest = { lease, since };
+		}
+		if (!oldest || (!pressured && idle <= 2) || now - oldest.since < (pressured ? 30_000 : 120_000)) return;
+		this.deferredLeases.add(oldest.lease);
+		await this.disposeRuntime(oldest.lease.sessionPath, { kind: "suspend", ...oldest });
+	}
+
+	private canSuspendBrowserSession(lease: ControlLease, runtime: RuntimeSession): boolean {
+		const path = lease.sessionPath;
+		return (
+			this.browserLeases.has(lease) &&
+			this.leases.count(path) === 1 &&
+			!this.activeOperationBySession.has(path) &&
+			!this.isSessionStopping(path) &&
+			!this.runtimeOpenings.has(path) &&
+			!this.sessionsInHandoff.has(path) &&
+			!this.sessionsBeingDeleted.has(path) &&
+			!this.workspaceTransitions.has(path) &&
+			!this.roomDeliveryDemand.has(path) &&
+			!this.coordinatorDemand.has(path) &&
+			!this.coordinatorTasks.has(path) &&
+			!this.writeScopeQueues.has(`session:${path}`) &&
+			runtime.canSuspend?.() === true &&
+			!this.isRuntimeActive(runtime)
+		);
+	}
+
 	private async disposeRuntimeIfUnused(sessionPath: string): Promise<void> {
 		if (this.disposed) return;
 		const runtime = this.runtimes.get(sessionPath);
@@ -5233,7 +5454,7 @@ export class WebRuntimeService {
 			return;
 		}
 		const workspace = existsSync(sessionPath) ? readSessionHeader(sessionPath)?.collaborationWorkspace : undefined;
-		await this.disposeRuntime(sessionPath, true);
+		await this.disposeRuntime(sessionPath, { kind: "unused" });
 		if (workspace?.status === "accepted") {
 			await this.transitionWorkspace(sessionPath, async () => {
 				const sessions = await this.adapter.listSessions(workspace.projectCwd);
@@ -5244,7 +5465,12 @@ export class WebRuntimeService {
 		this.retryPendingWorkspaceReleases();
 	}
 
-	private async disposeRuntime(sessionPath: string, ifUnused = false): Promise<void> {
+	private async disposeRuntime(
+		sessionPath: string,
+		policy: { kind: "unused" } | { kind: "suspend"; lease: ControlLease; since: number } | { kind: "force" } = {
+			kind: "force",
+		},
+	): Promise<void> {
 		const pending = this.runtimeDisposals.get(sessionPath);
 		if (pending) return pending;
 		const opening = this.runtimeOpenings.get(sessionPath);
@@ -5252,7 +5478,20 @@ export class WebRuntimeService {
 			measureRuntimePhaseAsync("session.dispose", { sessionPath }, async () => {
 				await opening?.catch(() => {});
 				const runtime = this.runtimes.get(sessionPath);
-				if (ifUnused && this.runtimeHasDemand(sessionPath, runtime)) return;
+				if (policy.kind === "unused" && this.runtimeHasDemand(sessionPath, runtime)) return;
+				if (
+					policy.kind === "suspend" &&
+					(!runtime ||
+						this.executingRequests ||
+						this.pendingUi.size ||
+						this.leases.get(sessionPath) !== policy.lease ||
+						policy.lease.updatedAt > policy.since ||
+						this.idleSince.get(runtime) !== policy.since ||
+						!this.canSuspendBrowserSession(policy.lease, runtime))
+				) {
+					if (runtime) this.deferredLeases.delete(policy.lease);
+					return;
+				}
 				await measureRuntimePhaseAsync("session.dispose.handoff", { sessionPath }, () =>
 					this.disposeSessionHandoffServer(sessionPath, runtime),
 				);

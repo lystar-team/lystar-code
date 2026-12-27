@@ -4,7 +4,7 @@ The Agent decides semantic intent. The Tool performs deterministic mapping and P
 
 ## Selection matrix
 
-| User or task intent | Tool arguments | Primary model |
+| User or task intent | Tool arguments | Built-in default (when not configured) |
 | --- | --- | --- |
 | Ordinary generation, concept art, draft, multiple compositions, style exploration | `model: "auto", profile: "standard"` | `gpt-image-2.5-flare` |
 | Fast rough iteration | `model: "auto", profile: "fast"` | `gpt-image-2.5-flare` |
@@ -14,17 +14,12 @@ The Agent decides semantic intent. The Tool performs deterministic mapping and P
 | User explicitly requests GPT Image 1 | `model: "gpt-image-1"` | GPT Image 1 |
 | User explicitly requests GPT Image 2 | `model: "gpt-image-2"` | GPT Image 2 |
 
-If the user says only “GPT Image 2.5”, treat it as a family alias:
-
-- choose Flare for ordinary generation, drafts, variations, and broad style work;
-- choose Sunburst for precision-sensitive edits, locked content, complex text/layout, or explicit maximum fidelity.
-
-There is no bare `gpt-image-2.5` Tool/API model. Never send that value.
+For any explicit provider model ID, pass it unchanged. For a family name without a model ID, use the appropriate automatic profile.
 
 ## Fallback rules
 
 - Explicit model: try other configured Providers that expose the same model. Never change the model silently.
-- Automatic Flare or Sunburst: try configured Providers for that model first; if none succeeds, GPT Image 2 is the compatibility fallback.
+- Automatic profiles use the configured model order. A single entry disables model fallback. Without an override, use the built-in defaults above with GPT Image 2 as fallback.
 - Content-policy and safety failures stop immediately. Do not route around them through another Provider or model.
 - OpenAI Codex OAuth is used only for its registered GPT Image 2 capability.
 

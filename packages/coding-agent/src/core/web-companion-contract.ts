@@ -159,7 +159,7 @@ export type WebCompanionCommand =
 			images?: WebCompanionImage[];
 			queueId?: string;
 			action?: "remove" | "steer";
-			model?: { provider: string; id: string };
+			model?: { provider: string; id: string; contextWindow?: number };
 			level?: ThinkingLevel;
 			enabled?: boolean;
 			direction?: "forward" | "backward";

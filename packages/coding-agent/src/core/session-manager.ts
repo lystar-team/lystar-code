@@ -1,3 +1,5 @@
+import { promisify } from "node:util";
+import { crc32, deflateRaw, inflateRawSync } from "node:zlib";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import {
 	type AssistantMessage,
@@ -17,6 +19,7 @@ import {
 	closeSync,
 	createReadStream,
 	existsSync,
+	fstatSync,
 	fsyncSync,
 	mkdirSync,
 	openSync,
@@ -686,24 +689,14 @@ export function buildContextEntries(
 	leafId?: string | null,
 	byId?: Map<string, SessionEntry>,
 ): SessionEntry[] {
-	const path = buildSessionPath(entries, leafId, byId);
-	let compaction: CompactionEntry | null = null;
+	return contextFromPath(buildSessionPath(entries, leafId, byId));
+}
 
-	for (const entry of path) {
-		if (entry.type === "compaction") {
-			compaction = entry;
-		}
-	}
-
-	if (!compaction) {
-		return path;
-	}
-
-	const compactionIdx = path.findIndex((entry) => entry.id === compaction.id);
-	if (compactionIdx < 0) {
-		return path;
-	}
-
+function contextFromPath(path: SessionEntry[]): SessionEntry[] {
+	let compactionIdx = path.length - 1;
+	while (compactionIdx >= 0 && path[compactionIdx].type !== "compaction") compactionIdx--;
+	const compaction = path[compactionIdx];
+	if (compaction?.type !== "compaction") return path;
 	const contextEntries: SessionEntry[] = [compaction];
 	let foundFirstKept = false;
 	for (let i = 0; i < compactionIdx; i++) {
@@ -756,9 +749,12 @@ export function buildSessionProjection(
 	leafId?: string | null,
 	byId?: Map<string, SessionEntry>,
 ): SessionProjection {
-	const path = buildSessionPath(entries, leafId, byId);
+	return projectSessionPath(buildSessionPath(entries, leafId, byId));
+}
+
+function projectSessionPath(path: SessionEntry[]): SessionProjection {
 	const { thinkingLevel, model } = getSessionContextSettings(path);
-	const contextEntries = buildContextEntries(entries, leafId, byId);
+	const contextEntries = contextFromPath(path);
 	const edits = new Map<string, ContextEditEntry>();
 	for (const entry of contextEntries) {
 		if (entry.type === "context_edit") edits.set(entry.targetId, entry);
@@ -907,19 +903,165 @@ export function readSessionSnapshot(filePath: string): ReadOnlySessionSnapshot {
 	});
 }
 
+const compressResult = promisify(deflateRaw);
+
+// Only pin append-only sessions opened under the writer lease. The read descriptor
+// continues to address the same inode across atomic replacement, rename and unlink.
+// Extensions may retain messages beyond SessionManager.close(), so bound the number
+// of descriptors and tie their lifetime to the last unmaterialized payload.
+let pinnedSessions = 0;
+const pinnedFiles = new FinalizationRegistry<number>((fd) => {
+	pinnedSessions--;
+	closeSync(fd);
+});
+
+class SessionPayloadReader {
+	private readonly fd: number;
+	private pending = 0;
+
+	private constructor(fd: number) {
+		this.fd = fd;
+		pinnedSessions++;
+		pinnedFiles.register(this, fd, this);
+	}
+
+	static open(path: string, version: Stats): SessionPayloadReader | undefined {
+		if (pinnedSessions >= 8) return undefined;
+		let fd: number | undefined;
+		try {
+			fd = openSync(path, "r");
+			const current = fstatSync(fd);
+			if (
+				current.dev === version.dev &&
+				current.ino === version.ino &&
+				current.size === version.size &&
+				current.mtimeMs === version.mtimeMs
+			) {
+				return new SessionPayloadReader(fd);
+			}
+		} catch {
+			// No spare descriptor: retain the self-contained compressed representation.
+		}
+		if (fd !== undefined) closeSync(fd);
+		return undefined;
+	}
+
+	defer(message: ToolResultMessage, offset: number, length: number, checksum: number): void {
+		this.pending++;
+		installLazyContent(
+			message,
+			() => {
+				const bytes = Buffer.allocUnsafe(length);
+				let position = 0;
+				while (position < length) {
+					const count = readSync(this.fd, bytes, position, length - position, offset + position);
+					if (!count) throw new Error("会话历史记录已被截断");
+					position += count;
+				}
+				if (crc32(bytes) !== checksum) throw new Error("会话历史记录已被原地修改");
+				// This exact byte range was parsed and checked as a tool result on the first pass.
+				return (JSON.parse(bytes.toString("utf8")) as { message: ToolResultMessage }).message.content;
+			},
+			() => {
+				if (--this.pending === 0) this.close();
+			},
+		);
+	}
+
+	close(): void {
+		if (!pinnedFiles.unregister(this)) return;
+		pinnedSessions--;
+		closeSync(this.fd);
+	}
+}
+
+// Keep a lossless cold copy independent of the source file: sessions can be branched,
+// renamed or deleted while an extension still holds a reference to the original entry.
+async function packToolContent(message: ToolResultMessage): Promise<void> {
+	const json = JSON.stringify(message.content);
+	if (json.length < 16 * 1024) return;
+	// Compression is optional: a failed allocation must not prevent loading the original entry.
+	const packed = await compressResult(json, { level: 1 }).catch(() => undefined);
+	if (!packed || packed.length >= json.length) return;
+	installLazyContent(
+		message,
+		() => JSON.parse(inflateRawSync(packed).toString("utf8")) as ToolResultMessage["content"],
+	);
+}
+
+function installLazyContent(
+	message: ToolResultMessage,
+	load: () => ToolResultMessage["content"],
+	release?: () => void,
+): void {
+	let retained: ToolResultMessage["content"] | undefined;
+	const replace = (value: ToolResultMessage["content"]) => {
+		if (Object.isSealed(message)) retained = value;
+		else Object.defineProperty(message, "content", { configurable: true, enumerable: true, writable: true, value });
+		release?.();
+		release = undefined;
+		return value;
+	};
+	Object.defineProperty(message, "content", {
+		configurable: true,
+		enumerable: true,
+		get() {
+			return retained ?? replace(load());
+		},
+		set(value: ToolResultMessage["content"]) {
+			if (Object.isFrozen(message)) throw new TypeError("Cannot assign to frozen tool result content");
+			replace(value);
+		},
+	});
+}
+
 /** 按数据块读取并直接解析完整记录，避免逐行切换异步生成器。 */
 export async function loadEntriesFromFileAsync(filePath: string): Promise<FileEntry[]> {
+	return readSessionLog(filePath, "snapshot");
+}
+
+async function readSessionLog(filePath: string, mode: "snapshot" | "writer"): Promise<FileEntry[]> {
 	const resolvedFilePath = normalizePath(filePath);
 	if (!existsSync(resolvedFilePath)) return [];
 
 	const entries: FileEntry[] = [];
+	const version = await stat(resolvedFilePath);
+	const large = version.size >= 16 * 1024 * 1024;
+	let offset = 0;
+	let reader: SessionPayloadReader | null | undefined;
 	const input = createReadStream(resolvedFilePath, { highWaterMark: SESSION_READ_BUFFER_SIZE });
+	const packing: Promise<void>[] = [];
 	let parts: Buffer[] = [];
 	let length = 0;
 	const finishLine = () => {
-		const line = parts.length === 1 ? parts[0]!.toString("utf8") : Buffer.concat(parts, length).toString("utf8");
-		const entry = parseSessionEntryLine(line);
+		const bytes = parts.length === 1 ? parts[0] : Buffer.concat(parts, length);
+		const entry = parseSessionEntryLine(bytes.toString("utf8"));
 		if (entry) entries.push(entry);
+		if (
+			large &&
+			offset + length <= version.size - 4 * 1024 * 1024 &&
+			length >= 32 * 1024 &&
+			entry?.type === "message" &&
+			entry.message?.role === "toolResult" &&
+			Array.isArray(entry.message.content)
+		) {
+			const header = entries[0];
+			// Bound synchronous reads on first use; leave the recent tail hot and avoid
+			// pinning files that will be migrated as soon as parsing finishes.
+			if (
+				reader === undefined &&
+				mode === "writer" &&
+				process.platform === "linux" &&
+				length <= 512 * 1024 &&
+				header.type === "session" &&
+				header.version === CURRENT_SESSION_VERSION
+			) {
+				reader = SessionPayloadReader.open(resolvedFilePath, version) ?? null;
+			}
+			if (reader && length <= 512 * 1024) reader.defer(entry.message, offset, length, crc32(bytes));
+			else packing.push(packToolContent(entry.message));
+		}
+		offset += length + 1;
 		parts = [];
 		length = 0;
 	};
@@ -934,20 +1076,27 @@ export async function loadEntriesFromFileAsync(filePath: string): Promise<FileEn
 				length += end - start;
 				if (newline < 0) break;
 				finishLine();
+				if (packing.length >= 4) await Promise.all(packing.splice(0));
 				start = newline + 1;
 			}
 		}
+		const needsNewline = length > 0;
+		if (needsNewline) finishLine();
+		await Promise.all(packing);
+		if (entries.length === 0) return entries;
+		const header = entries[0];
+		if (header.type !== "session" || typeof (header as { id?: unknown }).id !== "string") {
+			reader?.close();
+			return [];
+		}
+		if (needsNewline) appendFileSync(resolvedFilePath, "\n");
+		return entries;
+	} catch (error) {
+		reader?.close();
+		throw error;
 	} finally {
 		input.destroy();
 	}
-	const needsNewline = length > 0;
-	if (needsNewline) finishLine();
-
-	if (entries.length === 0) return entries;
-	const header = entries[0];
-	if (header.type !== "session" || typeof (header as { id?: unknown }).id !== "string") return [];
-	if (needsNewline) appendFileSync(resolvedFilePath, "\n");
-	return entries;
 }
 /**
  * Inspect a physical line while searching for the first parsed session entry.
@@ -1717,6 +1866,7 @@ export class SessionManager {
 	private persist: boolean;
 	private flushed: boolean = false;
 	private fileEntries: FileEntry[] = [];
+	private headerCount = 0;
 	/** The last getSessionName() answer and the entries it covers, see getSessionName(). */
 	private sessionNameCache?: { entries: FileEntry[]; length: number; name: string | undefined };
 	private byId: Map<string, SessionEntry> = new Map();
@@ -1878,7 +2028,9 @@ export class SessionManager {
 	): Promise<{ sessionId: string; sessionFile: string; fileEntries: FileEntry[]; flushed: boolean }> {
 		this._assertWritable(lease);
 		if (!existsSync(sessionFile)) return this._createNewSessionState(sessionFile);
-		return this._loadSessionStateFromEntries(sessionFile, await loadEntriesFromFileAsync(sessionFile));
+		const entries = await readSessionLog(sessionFile, "writer");
+		this._assertWritable(lease);
+		return this._loadSessionStateFromEntries(sessionFile, entries);
 	}
 
 	/** Switch to a different session file (used for resume and branching) */
@@ -1992,8 +2144,12 @@ export class SessionManager {
 		this.labelsById.clear();
 		this.labelTimestampsById.clear();
 		this.leafId = null;
+		this.headerCount = 0;
 		for (const entry of this.fileEntries) {
-			if (entry.type === "session") continue;
+			if (entry.type === "session") {
+				this.headerCount++;
+				continue;
+			}
 			this.byId.set(entry.id, entry);
 			this.leafId = entry.id;
 			if (entry.type === "label") {
@@ -2314,7 +2470,8 @@ export class SessionManager {
 
 	/** Read the latest persisted collaboration result. */
 	getCollaborationResult(): SessionCollaborationResult | undefined {
-		for (const entry of this.fileEntries.slice().reverse()) {
+		for (let index = this.fileEntries.length - 1; index >= 0; index--) {
+			const entry = this.fileEntries[index];
 			if (entry.type !== "custom" || entry.customType !== SESSION_COLLABORATION_RESULT_CUSTOM_TYPE) continue;
 			const result = parseSessionCollaborationResult(entry.data);
 			if (result) return result;
@@ -2512,7 +2669,7 @@ export class SessionManager {
 	 * Uses tree traversal from current leaf.
 	 */
 	buildContextEntries(): SessionEntry[] {
-		return buildContextEntries(this.getEntries(), this.leafId, this.byId);
+		return contextFromPath(this.getBranch());
 	}
 
 	/**
@@ -2525,7 +2682,7 @@ export class SessionManager {
 		let projection =
 			cached?.leafId === this.leafId && cached.entryCount === entryCount ? cached.projection : undefined;
 		if (!projection) {
-			projection = buildSessionProjection(this.getEntries(), this.leafId, this.byId);
+			projection = projectSessionPath(this.getBranch());
 			this.projectionCache = { leafId: this.leafId, entryCount, projection };
 		}
 		// 调用方（agent 循环）会向 messages 追加本轮消息，每次给一份新数组。
@@ -2547,16 +2704,27 @@ export class SessionManager {
 
 	/** Number of session entries (excludes header), without copying them like `getEntries()`. */
 	getEntryCount(): number {
-		return this.byId.size;
+		return this.fileEntries.length - this.headerCount;
 	}
 
 	/**
-	 * Get all session entries (excludes header). Returns a shallow copy.
+	 * Copy session entries starting at a zero-based entry offset, excluding headers.
 	 * The session is append-only: use appendXXX() to add entries, branch() to
 	 * change the leaf pointer. Entries cannot be modified or deleted.
 	 */
-	getEntries(): SessionEntry[] {
-		return this.fileEntries.filter((e): e is SessionEntry => e.type !== "session");
+	getEntries(offset = 0): SessionEntry[] {
+		// Normal files contain one leading header. Keep physical log order even for imported
+		// files with extra headers or duplicate entry IDs, where byId.size is not a cursor.
+		if (offset > 0 && this.headerCount === 1 && this.fileEntries[0]?.type === "session") {
+			const entries: SessionEntry[] = [];
+			for (let i = offset + 1; i < this.fileEntries.length; i++) {
+				const entry = this.fileEntries[i];
+				if (entry.type !== "session") entries.push(entry);
+			}
+			return entries;
+		}
+		const entries = this.fileEntries.filter((entry): entry is SessionEntry => entry.type !== "session");
+		return offset ? entries.slice(offset) : entries;
 	}
 
 	/**

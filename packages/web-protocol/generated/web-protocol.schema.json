@@ -1050,6 +1050,9 @@
                       "type": "string",
                       "minLength": 1
                     },
+                    "deferActivation": {
+                      "type": "boolean"
+                    },
                     "profileId": {
                       "type": "string",
                       "minLength": 1,
@@ -1089,6 +1092,9 @@
                     "sessionPath": {
                       "type": "string",
                       "minLength": 1
+                    },
+                    "deferActivation": {
+                      "type": "boolean"
                     },
                     "clientInstanceId": {
                       "type": "string",
@@ -1782,6 +1788,42 @@
                         }
                       }
                     },
+                    "profiles": {
+                      "type": "object",
+                      "properties": {
+                        "fast": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 4096
+                          },
+                          "minItems": 1,
+                          "uniqueItems": true
+                        },
+                        "standard": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 4096
+                          },
+                          "minItems": 1,
+                          "uniqueItems": true
+                        },
+                        "precision": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 4096
+                          },
+                          "minItems": 1,
+                          "uniqueItems": true
+                        }
+                      },
+                      "additionalProperties": false
+                    },
                     "clientInstanceId": {
                       "type": "string",
                       "minLength": 1,
@@ -2235,6 +2277,14 @@
                       },
                       "minItems": 1
                     },
+                    "contextWindows": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "uniqueItems": true
+                    },
                     "contextWindow": {
                       "type": "integer",
                       "minimum": 1
@@ -2411,6 +2461,10 @@
                           "type": "string",
                           "minLength": 1,
                           "maxLength": 4096
+                        },
+                        "contextWindow": {
+                          "type": "integer",
+                          "minimum": 1
                         }
                       },
                       "additionalProperties": false
@@ -7293,6 +7347,10 @@
                               "type": "string",
                               "minLength": 1,
                               "maxLength": 4096
+                            },
+                            "contextWindow": {
+                              "type": "integer",
+                              "minimum": 1
                             }
                           },
                           "additionalProperties": false
@@ -7957,6 +8015,16 @@
                     "cwd": {
                       "type": "string",
                       "minLength": 1
+                    },
+                    "addedSessionIds": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 4096
+                      },
+                      "minItems": 1,
+                      "maxItems": 64
                     }
                   },
                   "additionalProperties": false
@@ -13429,6 +13497,14 @@
             "minItems": 1,
             "maxItems": 8
           },
+          "contextWindows": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "uniqueItems": true
+          },
           "contextWindow": {
             "type": "integer",
             "minimum": 1
@@ -13794,6 +13870,14 @@
               "fastModeSupported": {
                 "type": "boolean"
               },
+              "contextWindows": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "uniqueItems": true
+              },
               "contextWindow": {
                 "type": "integer",
                 "minimum": 1
@@ -13883,6 +13967,42 @@
             "providers"
           ],
           "properties": {
+            "profiles": {
+              "type": "object",
+              "properties": {
+                "fast": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  },
+                  "minItems": 1,
+                  "uniqueItems": true
+                },
+                "standard": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  },
+                  "minItems": 1,
+                  "uniqueItems": true
+                },
+                "precision": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  },
+                  "minItems": 1,
+                  "uniqueItems": true
+                }
+              },
+              "additionalProperties": false
+            },
             "providers": {
               "type": "object",
               "patternProperties": {
@@ -13908,6 +14028,42 @@
             "providers"
           ],
           "properties": {
+            "profiles": {
+              "type": "object",
+              "properties": {
+                "fast": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  },
+                  "minItems": 1,
+                  "uniqueItems": true
+                },
+                "standard": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  },
+                  "minItems": 1,
+                  "uniqueItems": true
+                },
+                "precision": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  },
+                  "minItems": 1,
+                  "uniqueItems": true
+                }
+              },
+              "additionalProperties": false
+            },
             "providers": {
               "type": "object",
               "patternProperties": {
@@ -14119,6 +14275,14 @@
             },
             "minItems": 1,
             "maxItems": 8
+          },
+          "contextWindows": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "uniqueItems": true
           },
           "contextWindow": {
             "type": "integer",
@@ -14553,6 +14717,14 @@
             "minItems": 1,
             "maxItems": 8
           },
+          "contextWindows": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "uniqueItems": true
+          },
           "contextWindow": {
             "type": "integer",
             "minimum": 1
@@ -14982,6 +15154,10 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 4096
+            },
+            "contextWindow": {
+              "type": "integer",
+              "minimum": 1
             }
           },
           "additionalProperties": false
@@ -15827,6 +16003,10 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 4096
+            },
+            "contextWindow": {
+              "type": "integer",
+              "minimum": 1
             }
           },
           "additionalProperties": false
@@ -16672,6 +16852,10 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 4096
+            },
+            "contextWindow": {
+              "type": "integer",
+              "minimum": 1
             }
           },
           "additionalProperties": false
@@ -17525,6 +17709,10 @@
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 4096
+                },
+                "contextWindow": {
+                  "type": "integer",
+                  "minimum": 1
                 }
               },
               "additionalProperties": false
@@ -18387,6 +18575,10 @@
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 4096
+                },
+                "contextWindow": {
+                  "type": "integer",
+                  "minimum": 1
                 }
               },
               "additionalProperties": false
@@ -19241,6 +19433,10 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 4096
+            },
+            "contextWindow": {
+              "type": "integer",
+              "minimum": 1
             }
           },
           "additionalProperties": false
@@ -20321,6 +20517,10 @@
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 4096
+                },
+                "contextWindow": {
+                  "type": "integer",
+                  "minimum": 1
                 }
               },
               "additionalProperties": false
@@ -21066,6 +21266,14 @@
             "minItems": 1,
             "maxItems": 8
           },
+          "contextWindows": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "uniqueItems": true
+          },
           "contextWindow": {
             "type": "integer",
             "minimum": 1
@@ -21387,6 +21595,14 @@
             },
             "minItems": 1,
             "maxItems": 8
+          },
+          "contextWindows": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "uniqueItems": true
           },
           "contextWindow": {
             "type": "integer",

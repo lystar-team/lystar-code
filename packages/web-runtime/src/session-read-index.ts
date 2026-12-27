@@ -1,9 +1,11 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
-import { readdir } from "node:fs/promises";
+import type { Stats } from "node:fs";
+import { readdir, stat } from "node:fs/promises";
 import { Socket } from "node:net";
 import { join, resolve as resolvePath } from "node:path";
 import { getSessionIndexBinaryPath, type SessionInfo } from "@earendil-works/pi-coding-agent/core";
 import type { ContentChunk, ReadImageContentResult, SubagentSnapshot, TranscriptItem } from "@lystar/code-web-protocol";
+import { ResourceLane } from "./resource-budget.ts";
 import type {
 	SessionIndexMetadata,
 	SessionIndexRequest,
@@ -13,7 +15,8 @@ import type {
 } from "./session-read-index-protocol.ts";
 
 // 同时向索引进程发出的列表请求数：足够重叠等待，也不会集中打开几百个大文件。
-const SESSION_LIST_CONCURRENCY = 8;
+const SESSION_LIST_CONCURRENCY = 4;
+const SESSION_LIST_CACHE_LIMIT = 1024;
 
 async function mapWithConcurrency<T, R>(
 	items: readonly T[],
@@ -54,6 +57,15 @@ export class SessionReadIndex {
 		}
 	>();
 	private readonly databasePath: string;
+	private readonly listMetadata = new Map<string, { file: Stats; info: SessionIndexMetadata }>();
+	private readonly scans = new ResourceLane();
+	private readonly largeResponses = new WeakSet<object>();
+	private cachePausedUntil = 0;
+
+	trimCache(): void {
+		this.listMetadata.clear();
+		this.cachePausedUntil = performance.now() + 15_000;
+	}
 
 	constructor(agentDir?: string) {
 		this.databasePath = agentDir ? join(agentDir, "web", "session-read-index.sqlite") : ":memory:";
@@ -123,6 +135,7 @@ export class SessionReadIndex {
 	}
 
 	async remove(path: string): Promise<void> {
+		this.listMetadata.delete(path);
 		if (!this.worker) return;
 		await this.request("remove", path, false);
 	}
@@ -132,6 +145,15 @@ export class SessionReadIndex {
 		writerLocked: (path: string) => boolean,
 		metadataOnly: boolean,
 	): Promise<SessionInfo[]> {
+		return this.scans.run(() => this.scan(directory, writerLocked, metadataOnly));
+	}
+
+	private async scan(
+		directory: string,
+		writerLocked: (path: string) => boolean,
+		metadataOnly: boolean,
+	): Promise<SessionInfo[]> {
+		if (this.disposed) throw new Error("会话读取索引已关闭");
 		let files: string[];
 		try {
 			files = await readdir(directory);
@@ -144,7 +166,37 @@ export class SessionReadIndex {
 		// 这里限制并发数，既能重叠等待，也不会一次打开该项目的全部历史大文件。
 		const inspected = await mapWithConcurrency(paths, SESSION_LIST_CONCURRENCY, async (file) => {
 			try {
-				return { file, info: await this.inspect(file, writerLocked(file)) };
+				// Active writers can change the indexed tail without a stable snapshot. Never cache those reads.
+				const locked = writerLocked(file);
+				const cached = this.listMetadata.get(file);
+				const current = locked ? undefined : await stat(file);
+				if (
+					cached &&
+					current &&
+					cached.file.dev === current.dev &&
+					cached.file.ino === current.ino &&
+					cached.file.size === current.size &&
+					cached.file.mtimeMs === current.mtimeMs &&
+					cached.file.ctimeMs === current.ctimeMs
+				) {
+					this.listMetadata.delete(file);
+					this.listMetadata.set(file, cached);
+					return { file, info: cached.info };
+				}
+				this.listMetadata.delete(file);
+				const info = await this.inspect(file, locked);
+				if (
+					current &&
+					current.size === info.snapshot.revision &&
+					!this.disposed &&
+					performance.now() >= this.cachePausedUntil &&
+					!this.largeResponses.has(info)
+				) {
+					if (this.listMetadata.size >= SESSION_LIST_CACHE_LIMIT)
+						this.listMetadata.delete(this.listMetadata.keys().next().value!);
+					this.listMetadata.set(file, { file: current, info });
+				}
+				return { file, info };
 			} catch (error) {
 				if (["ENOENT", "session_invalid"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined;
 				throw error;
@@ -188,6 +240,11 @@ export class SessionReadIndex {
 		if (this.disposed) return Promise.reject(new Error("会话读取索引已关闭"));
 		if (!this.worker) {
 			const worker = spawn(getSessionIndexBinaryPath(), ["--database", this.databasePath], {
+				env: {
+					...process.env,
+					GOMEMLIMIT: process.env.GOMEMLIMIT ?? "256MiB",
+					GOMAXPROCS: process.env.GOMAXPROCS ?? "2",
+				},
 				stdio: "pipe",
 				windowsHide: true,
 			});
@@ -240,7 +297,11 @@ export class SessionReadIndex {
 							stepItems,
 							...(contextCalls.length ? { contextCalls } : {}),
 						});
-					} else pending.resolve(response.result);
+					} else {
+						// Bound cached metadata by the existing wire length without serializing the object again.
+						if (line.length > 32 * 1024 && response.result) this.largeResponses.add(response.result);
+						pending.resolve(response.result);
+					}
 					this.releaseWorker(worker);
 				}
 			});
@@ -323,6 +384,7 @@ export class SessionReadIndex {
 
 	async dispose(): Promise<void> {
 		this.disposed = true;
+		this.listMetadata.clear();
 		const worker = this.worker;
 		if (!worker) return;
 		const closed = new Promise<void>((resolve) => worker.once("close", () => resolve()));

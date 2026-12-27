@@ -110,12 +110,12 @@ export function ThinkingBlock({
 					disabled={!text.trim()}
 					aria-label={text.trim() ? `${label}，${open ? "收起" : "展开"}思考内容` : label}
 					aria-busy={isStreaming}
-					className="flex min-h-7 w-full min-w-0 max-w-full items-center gap-1.5 rounded-md px-1 py-0.5 text-left text-[13px]! leading-5! text-muted-foreground transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-100"
+					className="conversation-activity-row w-full min-w-0 max-w-full rounded-md text-left transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-100"
 					data-transcript-resize-anchor
 				>
 					<Brain className="size-4 shrink-0" aria-hidden="true" />
 					<span className="min-w-0 flex-1 truncate" title={label}>
-						{isStreaming && !reducedMotion ? <Shimmer as="span" className="block min-w-0 max-w-full truncate text-[13px] font-normal leading-5">{label}</Shimmer> : label}
+						{isStreaming && !reducedMotion ? <Shimmer as="span" className="block min-w-0 max-w-full truncate text-inherit font-normal">{label}</Shimmer> : label}
 					</span>
 					{text.trim() ? <ChevronDown className="size-4 shrink-0 transition-transform group-data-[state=open]/thinking:rotate-180" aria-hidden="true" /> : null}
 				</button>

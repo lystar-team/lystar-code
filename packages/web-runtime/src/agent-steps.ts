@@ -12,6 +12,8 @@ const AGENT_STEP_EVENT_LIMIT = 512;
 interface PersistedAgentStep {
 	version: 1;
 	step: AgentStep;
+	// Intermediate records carry only the new associations since this entry.
+	previousStepEntryId?: string;
 }
 
 function boundedText(value: string | undefined, maximum: number): string | undefined {
@@ -55,20 +57,67 @@ export function agentStepFromEntry(entry: SessionEntry): AgentStep | undefined {
 	return entry.type === "custom" && entry.customType === AGENT_STEP_CUSTOM_TYPE ? agentStep(entry.data) : undefined;
 }
 
+function sharePrefix(ids: string[], previous: string[]): void {
+	if (Object.isFrozen(ids)) return;
+	const end = Math.min(ids.length, previous.length);
+	for (let i = 0; i < end && ids[i] === previous[i]; i++) ids[i] = previous[i];
+}
+
 export class AgentStepController {
 	private readonly steps = new Map<string, AgentStep>();
+	private readonly lastEntries = new Map<string, string>();
+	private readonly toolSteps = new Map<string, string>();
+	private readonly messageSteps = new Map<string, Set<string>>();
 	private readonly listeners = new Set<(step: AgentStep) => void>();
 	private readonly sessionManager: SessionManager;
 	private activeStepId?: string;
 
 	constructor(sessionManager: SessionManager) {
 		this.sessionManager = sessionManager;
+		const accumulating = new Set<string>();
 		for (const entry of sessionManager.getEntries()) {
-			const step = agentStepFromEntry(entry);
+			if (entry.type !== "custom" || entry.customType !== AGENT_STEP_CUSTOM_TYPE) continue;
+			const step = agentStep(entry.data);
 			if (!step) continue;
-			this.steps.set(step.id, step);
+			let previous = this.steps.get(step.id);
+			const data = entry.data as PersistedAgentStep;
+			if (data.previousStepEntryId && previous && this.lastEntries.get(step.id) === data.previousStepEntryId) {
+				// The accumulator owns its arrays, never the immutable log entry's arrays.
+				if (!accumulating.has(step.id)) {
+					previous = {
+						...previous,
+						toolCallIds: previous.toolCallIds.slice(),
+						messageEntryIds: previous.messageEntryIds?.slice() ?? [],
+					};
+					this.steps.set(step.id, previous);
+					accumulating.add(step.id);
+				}
+				for (const id of step.toolCallIds) previous.toolCallIds.push(id);
+				for (const id of step.messageEntryIds ?? []) previous.messageEntryIds?.push(id);
+			} else {
+				accumulating.delete(step.id);
+				// Legacy snapshots repeat the entire prefix. Reuse equal strings without changing
+				// historical array lengths, order, or the identity of each snapshot.
+				if (previous) {
+					sharePrefix(step.toolCallIds, previous.toolCallIds);
+					if (step.messageEntryIds && previous.messageEntryIds)
+						sharePrefix(step.messageEntryIds, previous.messageEntryIds);
+				}
+				this.steps.set(step.id, step);
+			}
+			this.lastEntries.set(step.id, entry.id);
 			if (step.status === "running") this.activeStepId = step.id;
 			else if (this.activeStepId === step.id) this.activeStepId = undefined;
+		}
+		for (const step of this.steps.values()) this.indexAssociations(step);
+	}
+
+	private indexAssociations(step: AgentStep): void {
+		for (const id of step.toolCallIds) if (!this.toolSteps.has(id)) this.toolSteps.set(id, step.id);
+		for (const id of step.messageEntryIds ?? []) {
+			const steps = this.messageSteps.get(id) ?? new Set<string>();
+			steps.add(step.id);
+			this.messageSteps.set(id, steps);
 		}
 	}
 
@@ -82,16 +131,17 @@ export class AgentStepController {
 	}
 
 	stepIdForTool(toolCallId: string): string | undefined {
-		for (const step of this.steps.values()) {
-			if (step.toolCallIds.includes(toolCallId)) return step.id;
-		}
-		return undefined;
+		return this.toolSteps.get(toolCallId);
 	}
 
 	stepsForEntries(entries: readonly SessionEntry[]): AgentStep[] {
-		const entryIds = new Set(entries.map((entry) => entry.id));
+		const matches = new Set<string>();
 		const toolCallIds = new Set<string>();
 		for (const entry of entries) {
+			const step = agentStepFromEntry(entry);
+			if (step) matches.add(step.id);
+			const related = this.messageSteps.get(entry.id);
+			if (related) for (const id of related) matches.add(id);
 			if (entry.type !== "message") continue;
 			if (entry.message.role === "toolResult") toolCallIds.add(entry.message.toolCallId);
 			if (entry.message.role !== "assistant") continue;
@@ -99,14 +149,12 @@ export class AgentStepController {
 				if (part.type === "toolCall") toolCallIds.add(part.id);
 			}
 		}
-		const persistedStepIds = new Set(entries.flatMap((entry) => agentStepFromEntry(entry)?.id ?? []));
-		return [...this.steps.values()]
-			.filter(
-				(step) =>
-					step.messageEntryIds?.some((entryId) => entryIds.has(entryId)) ||
-					step.toolCallIds.some((toolCallId) => toolCallIds.has(toolCallId)) ||
-					persistedStepIds.has(step.id),
-			)
+		for (const id of toolCallIds) {
+			const stepId = this.toolSteps.get(id);
+			if (stepId) matches.add(stepId);
+		}
+		return [...matches]
+			.flatMap((id) => this.steps.get(id) ?? [])
 			.sort((left, right) => left.startedAt - right.startedAt || left.id.localeCompare(right.id))
 			.slice(-AGENT_STEP_EVENT_LIMIT);
 	}
@@ -121,14 +169,12 @@ export class AgentStepController {
 			messageEntryIds: [],
 			startedAt: Date.now(),
 		};
-		this.activeStepId = step.id;
 		this.persist(step);
 		return step;
 	}
 
 	associateTool(toolCallId: string): AgentStep | undefined {
 		const current = this.activeStep;
-		if (current?.toolCallIds.includes(toolCallId)) return current;
 		const associatedStepId = this.stepIdForTool(toolCallId);
 		if (associatedStepId) return this.steps.get(associatedStepId);
 		if (!current) return undefined;
@@ -154,15 +200,35 @@ export class AgentStepController {
 			endedAt: Date.now(),
 			...(boundedText(summary, 4096) ? { summary: boundedText(summary, 4096) } : {}),
 		};
-		this.activeStepId = undefined;
 		this.persist(step);
 		return step;
 	}
 
 	private persist(step: AgentStep): void {
+		const previous = this.steps.get(step.id);
+		const previousStepEntryId = this.lastEntries.get(step.id);
+		const size = step.toolCallIds.length + (step.messageEntryIds?.length ?? 0);
+		const added = previous
+			? {
+					...step,
+					toolCallIds: step.toolCallIds.slice(previous.toolCallIds.length),
+					messageEntryIds: step.messageEntryIds?.slice(previous.messageEntryIds?.length ?? 0),
+				}
+			: step;
+		// Full checkpoints bound random access to at most 127 links. Terminal snapshots stand alone.
+		const delta =
+			previousStepEntryId &&
+			step.status === "running" &&
+			size > 32 &&
+			size % 128 !== 0 &&
+			this.sessionManager.getEntry(previousStepEntryId);
+		const data: PersistedAgentStep = delta ? { version: 1, step: added, previousStepEntryId } : { version: 1, step };
+		const entryId = this.sessionManager.appendCustomEntry(AGENT_STEP_CUSTOM_TYPE, data);
+		if (!previous) this.activeStepId = step.id;
+		else if (this.activeStepId === step.id && step.status !== "running") this.activeStepId = undefined;
+		this.lastEntries.set(step.id, entryId);
 		this.steps.set(step.id, step);
-		const data: PersistedAgentStep = { version: 1, step };
-		this.sessionManager.appendCustomEntry(AGENT_STEP_CUSTOM_TYPE, data);
+		this.indexAssociations(added);
 		for (const listener of this.listeners) listener(step);
 	}
 }

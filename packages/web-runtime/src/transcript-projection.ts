@@ -1017,6 +1017,7 @@ function projectTranscriptViews(
 		}
 		const customType = typeof payload?.customType === "string" ? payload.customType : "";
 		if (!customType) return [];
+		if (customType === "context_window") return [];
 		if (customType === "fast_mode") {
 			const enabled = record(payload?.data)?.enabled;
 			return typeof enabled === "boolean"

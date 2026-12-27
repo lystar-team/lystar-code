@@ -91,7 +91,7 @@ func (s *historyContentStore) reference(path, mime string, data []byte, text boo
 	entry := s.entries[id]
 	if entry == nil {
 		if s.directory == "" {
-			directory, err := os.MkdirTemp("", "lystar-history-content-")
+			directory, err := os.MkdirTemp(os.Getenv("LYSTAR_WEB_OUTPUT_DIR"), fmt.Sprintf("lystar-history-content-%d-", os.Getpid()))
 			if err != nil {
 				return nil, err
 			}

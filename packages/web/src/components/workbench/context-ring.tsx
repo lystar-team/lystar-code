@@ -1,12 +1,12 @@
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "../ui/hover-card";
 
-function formatContextTokens(tokens: number): string {
-	if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1).replace(/\.0$/, "")}m`;
-	if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}k`;
-	return `${tokens}`;
+export function formatContextTokens(tokens: number): string {
+	if (tokens >= 1_000_000 && tokens % 1_000_000 === 0) return tokens / 1_000_000 + "M";
+	if (tokens >= 1_000 && tokens % 1_000 === 0) return tokens / 1_000 + "K";
+	return tokens.toLocaleString();
 }
 
-export function ContextRing({ contextWindow, usedTokens }: { contextWindow: number; usedTokens: number }) {
+export function ContextRing({ contextWindow, usedTokens, maximum }: { contextWindow: number; usedTokens: number; maximum?: number }) {
 	const radius = 8;
 	const circumference = 2 * Math.PI * radius;
 	const usage = contextWindow > 0 ? Math.min(1, Math.max(0, usedTokens / contextWindow)) : 0;
@@ -49,11 +49,11 @@ export function ContextRing({ contextWindow, usedTokens }: { contextWindow: numb
 				className="w-max max-w-[calc(100vw-1rem)] rounded-xl border-border bg-background px-4 py-3 text-center text-sm shadow-[0_2px_8px_rgb(0_0_0/0.05)]"
 			>
 				<div className="grid gap-2 whitespace-nowrap">
-					<div className="text-muted-foreground">背景信息窗口：</div>
-					<div className="text-muted-foreground">{percent}% 已用</div>
-					<div className="font-medium text-foreground">
-						已用 {formatContextTokens(usedTokens)} 标记，共 {formatContextTokens(contextWindow)}
-					</div>
+					<div className="flex justify-between gap-6 font-medium">上下文窗口 <span>{percent}% 已用</span></div>
+					<progress className="h-1.5 w-full accent-primary" value={usage} max={1} />
+					<div className="tabular-nums">{usedTokens.toLocaleString()} / {contextWindow.toLocaleString()} tokens</div>
+					<div className="text-muted-foreground">剩余 {Math.max(0, contextWindow - usedTokens).toLocaleString()}
+						{maximum && maximum !== contextWindow ? " · 模型上限 " + formatContextTokens(maximum) : null}</div>
 				</div>
 			</HoverCardContent>
 		</HoverCard>

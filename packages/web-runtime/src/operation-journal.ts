@@ -12,6 +12,7 @@ import {
 	unlinkSync,
 	writeFileSync,
 } from "node:fs";
+import { mkdir, open } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import {
 	isOperationSnapshot,
@@ -73,7 +74,47 @@ const defaultCompactFileOperations: CompactFileOperations = {
 	fsyncParentDirectory,
 };
 
+type OperationInput = Pick<
+	OperationSnapshot,
+	"clientInstanceId" | "clientRequestId" | "sessionPath" | "type" | "payloadHash"
+>;
+
+function acceptedOperation(input: OperationInput): OperationSnapshot {
+	const now = Date.now();
+	const operation: OperationSnapshot = {
+		operationId: randomUUID(),
+		clientInstanceId: input.clientInstanceId,
+		clientRequestId: input.clientRequestId,
+		sessionPath: input.sessionPath,
+		type: input.type,
+		status: "accepted",
+		acceptedAt: now,
+		updatedAt: now,
+		payloadHash: input.payloadHash,
+	};
+	return operation;
+}
+
+function nextOperation(
+	current: OperationSnapshot,
+	status: OperationStatus,
+	options?: { progress?: JsonValue; result?: JsonValue; error?: string },
+): OperationSnapshot {
+	const { result: _result, error: _error, ...base } = current;
+	const operation: OperationSnapshot = {
+		...base,
+		status,
+		updatedAt: Math.max(Date.now(), current.updatedAt + 1),
+		...(options?.progress !== undefined ? { progress: options.progress } : {}),
+		...(options?.result !== undefined ? { result: options.result } : {}),
+		...(options?.error !== undefined ? { error: options.error } : {}),
+	};
+	return operation;
+}
+
 export class OperationJournal {
+	private pendingCreations = 0;
+	private compactAt = MAX_JOURNAL_BYTES;
 	readonly path: string;
 	private readonly byId = new Map<string, OperationSnapshot>();
 	private readonly byRequest = new Map<string, OperationSnapshot>();
@@ -86,29 +127,29 @@ export class OperationJournal {
 		this.load();
 	}
 
-	accept(input: {
-		clientInstanceId: string;
-		clientRequestId: string;
-		sessionPath: string;
-		type: string;
-		payloadHash: string;
-	}): { operation: OperationSnapshot; duplicate: boolean } {
+	/** Move first-file allocation off the first interactive write. Never truncate an existing journal. */
+	async prepare(): Promise<void> {
+		if (existsSync(this.path)) return;
+		await mkdir(dirname(this.path), { recursive: true, mode: 0o700 });
+		const handle = await open(this.path, "a", 0o600);
+		try {
+			await handle.sync();
+		} finally {
+			await handle.close();
+		}
+	}
+
+	accept(input: OperationInput): { operation: OperationSnapshot; duplicate: boolean } {
 		this.assertWritable();
 		const existing = this.find(input.clientInstanceId, input.clientRequestId, input.payloadHash);
 		if (existing) return { operation: existing, duplicate: true };
-		const now = Date.now();
-		const operation: OperationSnapshot = {
-			operationId: randomUUID(),
-			clientInstanceId: input.clientInstanceId,
-			clientRequestId: input.clientRequestId,
-			sessionPath: input.sessionPath,
-			type: input.type,
-			status: "accepted",
-			acceptedAt: now,
-			updatedAt: now,
-			payloadHash: input.payloadHash,
-		};
+		const operation = acceptedOperation(input);
 		this.append(operation);
+		this.logAccepted(operation);
+		return { operation, duplicate: false };
+	}
+
+	private logAccepted(operation: OperationSnapshot): void {
 		logRuntimeConnection("operation_accepted", {
 			operationId: operation.operationId,
 			clientInstanceId: operation.clientInstanceId,
@@ -116,7 +157,6 @@ export class OperationJournal {
 			sessionPath: operation.sessionPath,
 			command: operation.type,
 		});
-		return { operation, duplicate: false };
 	}
 
 	update(
@@ -127,16 +167,13 @@ export class OperationJournal {
 		this.assertWritable();
 		const current = this.byId.get(operationId);
 		if (!current) throw new Error(`Unknown operation: ${operationId}`);
-		const { result: _result, error: _error, ...base } = current;
-		const operation: OperationSnapshot = {
-			...base,
-			status,
-			updatedAt: Math.max(Date.now(), current.updatedAt + 1),
-			...(options?.progress !== undefined ? { progress: options.progress } : {}),
-			...(options?.result !== undefined ? { result: options.result } : {}),
-			...(options?.error !== undefined ? { error: options.error } : {}),
-		};
+		const operation = nextOperation(current, status, options);
 		this.append(operation);
+		this.logUpdated(operation);
+		return operation;
+	}
+
+	private logUpdated(operation: OperationSnapshot): void {
 		logRuntimeConnection("operation_updated", {
 			operationId: operation.operationId,
 			clientInstanceId: operation.clientInstanceId,
@@ -147,7 +184,6 @@ export class OperationJournal {
 			elapsedMs: operation.updatedAt - operation.acceptedAt,
 			...(operation.error ? { error: operation.error } : {}),
 		});
-		return operation;
 	}
 
 	get(operationId: string): OperationSnapshot | undefined {
@@ -195,6 +231,57 @@ export class OperationJournal {
 		if (this.corruptError) throw this.corruptError;
 	}
 
+	/** Reserve the request synchronously so retries join the same per-project write queue. */
+	reserveCreation(input: OperationInput): OperationSnapshot {
+		this.assertWritable();
+		const operation = acceptedOperation(input);
+		this.byRequest.set(requestKey(operation.clientInstanceId, operation.clientRequestId), operation);
+		this.pendingCreations++;
+		return operation;
+	}
+
+	/** Both transitions must be durable before creating the session file. */
+	async startCreation(accepted: OperationSnapshot): Promise<void> {
+		const running = nextOperation(accepted, "running");
+		try {
+			await this.appendCreation([accepted, running]);
+		} catch (error) {
+			this.pendingCreations--;
+			this.byRequest.delete(requestKey(accepted.clientInstanceId, accepted.clientRequestId));
+			throw error;
+		}
+		this.logAccepted(accepted);
+		this.index(running);
+		this.logUpdated(running);
+	}
+
+	async finishCreation(
+		id: string,
+		outcome: { status: "completed"; result: JsonValue } | { status: "failed"; error: string },
+	): Promise<OperationSnapshot> {
+		const operation = nextOperation(this.byId.get(id)!, outcome.status, outcome);
+		try {
+			await this.appendCreation([operation]);
+			this.index(operation);
+			this.logUpdated(operation);
+			return operation;
+		} finally {
+			this.pendingCreations--;
+			this.compactIfNeeded();
+		}
+	}
+
+	private async appendCreation(entries: OperationSnapshot[]): Promise<void> {
+		await mkdir(dirname(this.path), { recursive: true, mode: 0o700 });
+		const handle = await open(this.path, "a", 0o600);
+		try {
+			await handle.appendFile(entries.map((entry) => `${JSON.stringify(entry)}\n`).join(""));
+			await handle.sync();
+		} finally {
+			await handle.close();
+		}
+	}
+
 	private append(operation: OperationSnapshot): void {
 		mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
 		const fd = openSync(this.path, "a", 0o600);
@@ -205,7 +292,15 @@ export class OperationJournal {
 			closeSync(fd);
 		}
 		this.index(operation);
-		if (statSync(this.path).size > MAX_JOURNAL_BYTES) this.compact();
+		this.compactIfNeeded();
+	}
+
+	private compactIfNeeded(): void {
+		// Do not rename the journal while an asynchronous append still targets its inode.
+		if (this.pendingCreations || statSync(this.path).size <= this.compactAt) return;
+		this.compact();
+		// A retained set larger than the threshold must not trigger a full rewrite on every append.
+		this.compactAt = Math.max(MAX_JOURNAL_BYTES, statSync(this.path).size + MAX_JOURNAL_BYTES / 4);
 	}
 
 	private index(operation: OperationSnapshot): void {

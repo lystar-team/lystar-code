@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream, type Stats } from "node:fs";
-import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, opendir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createServer as createTcpServer, type Socket } from "node:net";
-import { tmpdir } from "node:os";
+
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { type Duplex, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -860,6 +860,8 @@ export class WebGatewayServer {
 	private readonly stopEventLoopWatch: () => void;
 	private readonly uploadCleanupTimer: ReturnType<typeof setInterval>;
 	private readonly uploadedFiles = new Map<string, UploadedFile>();
+	private uploadReservedBytes = 0;
+	private activeUploads = 0;
 	private readonly staticGzipCache = new Map<string, StaticGzipCacheEntry>();
 	private staticGzipCacheBytes = 0;
 	private readonly productUpdate: ProductUpdateController;
@@ -916,6 +918,7 @@ export class WebGatewayServer {
 
 	async listen(): Promise<void> {
 		await this.registry.load();
+		void this.removeStaleUploads().catch(() => {});
 		await this.projectGroups.load();
 		await this.modelProviderVisibility.load();
 		await this.sessionResults.load();
@@ -1627,6 +1630,7 @@ export class WebGatewayServer {
 				const result = await client.request<{ lease: ContextLease }>({
 					command: "acquire_session",
 					sessionPath: previous.sessionPath,
+					deferActivation: true,
 					clientInstanceId: context.id,
 				});
 				if (context.client !== client || context.leasesToRestore.get(sessionId) !== previous) return;
@@ -2637,9 +2641,28 @@ export class WebGatewayServer {
 				}
 				normalizedProviders[model] = provider;
 			}
+			let profiles: Partial<Record<"fast" | "standard" | "precision", string[]>> | undefined;
+			if (body.profiles !== undefined) {
+				const source = object(body.profiles);
+				if (!source) throw new HttpError(400, "image_profiles_invalid", "生图策略无效");
+				profiles = {};
+				for (const name of ["fast", "standard", "precision"] as const) {
+					const order = source[name];
+					if (order === undefined) continue;
+					if (
+						!Array.isArray(order) ||
+						!order.length ||
+						order.some((id) => typeof id !== "string" || !id.trim() || id === "auto") ||
+						new Set(order).size !== order.length
+					)
+						throw new HttpError(400, "image_profiles_invalid", "生图候选模型无效或重复");
+					profiles[name] = order;
+				}
+			}
 			const result = await (await this.getClient(context)).request<{ imageModelProviders: ImageModelSettings }>({
 				command: "set_image_model_settings",
 				providers: normalizedProviders,
+				...(profiles ? { profiles } : {}),
 				clientInstanceId: context.id,
 				clientRequestId: stringValue(body.clientRequestId) ?? randomUUID(),
 			});
@@ -2747,6 +2770,7 @@ export class WebGatewayServer {
 						? { thinkingLevelMap: jsonValue(thinkingLevelMap) as Record<string, string | null> }
 						: {}),
 					...(body.resetOverride === true ? { resetOverride: true } : {}),
+					...(Array.isArray(body.contextWindows) ? { contextWindows: body.contextWindows } : {}),
 					...(Number.isInteger(body.contextWindow) && Number(body.contextWindow) > 0
 						? { contextWindow: Number(body.contextWindow) }
 						: {}),
@@ -3820,6 +3844,7 @@ export class WebGatewayServer {
 			}>({
 				command: "create_session",
 				cwd: project.cwd,
+				...(body.deferActivation === true ? { deferActivation: true } : {}),
 				...(typeof body.profileId === "string" ? { profileId: body.profileId } : {}),
 				...(body.roomAgent === true ? { roomAgent: true } : {}),
 				...(body.suppressInfoNotifications === true ? { suppressInfoNotifications: true } : {}),
@@ -3917,7 +3942,12 @@ export class WebGatewayServer {
 					};
 					snapshot: SessionStateSnapshot;
 				}>(
-					{ command: "acquire_session", sessionPath: session.path, clientInstanceId: context.id },
+					{
+						command: "acquire_session",
+						sessionPath: session.path,
+						clientInstanceId: context.id,
+						deferActivation: true,
+					},
 					{
 						onResult: (value) => {
 							const live = object(object(value)?.liveMessage);
@@ -4261,6 +4291,9 @@ export class WebGatewayServer {
 		}
 		if (parts.length === 4 && parts[3] === "model" && request.method === "POST") {
 			const body = await parseJsonBody(request);
+			const contextWindow = object(body.model)?.contextWindow;
+			if (contextWindow !== undefined && (!Number.isSafeInteger(contextWindow) || Number(contextWindow) < 1))
+				throw new HttpError(400, "invalid_context_window", "上下文窗口无效");
 			sendJson(response, 200, {
 				session: publicSessionSnapshot(
 					await this.requestSession<SessionStateSnapshot>(context, sessionId, (lease) => ({
@@ -4270,6 +4303,7 @@ export class WebGatewayServer {
 						model: {
 							provider: stringValue(object(body.model)?.provider) ?? "",
 							id: stringValue(object(body.model)?.id) ?? "",
+							...(contextWindow === undefined ? {} : { contextWindow: Number(contextWindow) }),
 						},
 						clientInstanceId: context.id,
 						clientRequestId: stringValue(body.clientRequestId) ?? randomUUID(),
@@ -4319,7 +4353,47 @@ export class WebGatewayServer {
 		throw new HttpError(404, "not_found", "未找到会话接口");
 	}
 
+	private async removeStaleUploads(): Promise<void> {
+		const directory = join(this.config.agentDir, "cache", "web-uploads");
+		const cutoff = Date.now() - UPLOAD_TTL_MS;
+		for await (const file of await opendir(directory)) {
+			if (!file.isFile() || !/^lystar-web-upload-([0-9]+)-[a-f0-9-]{36}(?:\.[a-zA-Z0-9]+)?$/u.test(file.name))
+				continue;
+			const owner = Number(file.name.split("-")[3]);
+			try {
+				process.kill(owner, 0);
+				continue;
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== "ESRCH") continue;
+			}
+			const path = join(directory, file.name);
+			const info = await stat(path).catch(() => undefined);
+			if (info && info.mtimeMs < cutoff) await unlink(path).catch(() => {});
+		}
+	}
+
 	private async handleFileUpload(request: IncomingMessage, response: ServerResponse): Promise<void> {
+		const directory = join(this.config.agentDir, "cache", "web-uploads");
+		await mkdir(directory, { recursive: true, mode: 0o700 });
+		const disk = await diskUsage(directory);
+		const size = Math.min(Number(request.headers["content-length"]) || MAX_UPLOAD_BYTES, MAX_UPLOAD_BYTES);
+		let used = this.uploadReservedBytes;
+		for (const upload of this.uploadedFiles.values()) used += upload.byteLength;
+		if (this.activeUploads >= 4 || used + size > 2 * MAX_UPLOAD_BYTES)
+			throw new HttpError(429, "upload_busy", "临时上传空间或并发已达上限，请稍后重试");
+		if (disk.freeBytes !== undefined && disk.freeBytes - this.uploadReservedBytes - size < 10 * 1024 ** 3)
+			throw new HttpError(507, "upload_storage_low", "上传后磁盘剩余空间将不足 10 GiB");
+		this.uploadReservedBytes += size;
+		this.activeUploads++;
+		try {
+			await this.receiveUpload(request, response, directory);
+		} finally {
+			this.uploadReservedBytes -= size;
+			this.activeUploads--;
+		}
+	}
+
+	private async receiveUpload(request: IncomingMessage, response: ServerResponse, directory: string): Promise<void> {
 		const contentType = String(request.headers["content-type"] ?? "")
 			.split(";", 1)[0]
 			.trim()
@@ -4337,8 +4411,14 @@ export class WebGatewayServer {
 			const bytes = Buffer.from(base64, "base64");
 			if (bytes.length === 0) throw new HttpError(400, "file_data_invalid", "文件内容不能为空");
 			if (bytes.length > MAX_UPLOAD_BYTES) throw new HttpError(413, "file_too_large", "单个文件不能超过 1 GB");
-			const path = join(tmpdir(), `lystar-web-upload-${randomUUID()}${uploadExtension(filename, mimeType)}`);
-			await writeFile(path, bytes, { mode: 0o600 });
+			const path = join(
+				directory,
+				`lystar-web-upload-${process.pid}-${randomUUID()}${uploadExtension(filename, mimeType)}`,
+			);
+			await writeFile(path, bytes, { mode: 0o600 }).catch(async (error) => {
+				await unlink(path).catch(() => {});
+				throw error;
+			});
 			this.uploadedFiles.set(path, {
 				contentHash: contentHash(bytes),
 				mimeType,
@@ -4360,7 +4440,10 @@ export class WebGatewayServer {
 			}
 		}
 		const mimeType = contentType || "application/octet-stream";
-		const path = join(tmpdir(), `lystar-web-upload-${randomUUID()}${uploadExtension(filename, mimeType)}`);
+		const path = join(
+			directory,
+			`lystar-web-upload-${process.pid}-${randomUUID()}${uploadExtension(filename, mimeType)}`,
+		);
 		let byteLength = 0;
 		const hash = createHash("sha256");
 		const limiter = new Transform({
@@ -5367,7 +5450,11 @@ export class WebGatewayServer {
 		}
 		if (event.type === "sessions_changed") {
 			const projectId = this.registry.list().find((project) => project.cwd === event.cwd)?.id;
-			return { type: "sessions_changed", ...(projectId ? { projectId } : {}) };
+			return {
+				type: "sessions_changed",
+				...(projectId ? { projectId } : {}),
+				...(event.addedSessionIds ? { addedSessionIds: event.addedSessionIds } : {}),
+			};
 		}
 		if (event.type === "room_updated") {
 			const projectId = this.registry.list().find((project) => project.cwd === event.cwd)?.id;

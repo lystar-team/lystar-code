@@ -28,7 +28,7 @@ export interface WorkbenchActions {
 	selectSession: (sessionId: string) => Promise<void>;
 	markSessionResultRead: (sessionId: string, revision: number) => Promise<void>;
 	markSessionResultsRead: (results: readonly Pick<SessionResultState, "sessionId" | "revision">[]) => Promise<void>;
-	createSession: (agentProfile?: Pick<SubagentConfig, "id" | "name" | "icon">) => Promise<string | undefined>;
+	createSession: (agentProfile?: Pick<SubagentConfig, "id" | "name" | "icon">, projectId?: string) => Promise<string | undefined>;
 	sendMessage: (
 		text: string,
 		mode?: ComposerMode,
@@ -97,13 +97,13 @@ export interface WorkbenchActions {
 	refreshProjectSessions: (projectId: string) => Promise<void>;
 	compact: (customInstructions?: string) => Promise<void>;
 	exportSession: () => Promise<void>;
-	updateModel: (provider: string, id: string) => Promise<void>;
+	updateModel: (provider: string, id: string, contextWindow?: number) => Promise<void>;
 	updateThinking: (level: string) => Promise<void>;
 	updateFastMode: (enabled: boolean) => Promise<void>;
 	setModelProviderVisibility: (providerId: string, visible: boolean) => void;
 	saveModelProvider: (input: WebModelProviderInput) => Promise<void>;
 	testModelProvider: (input: WebModelProviderTestInput) => Promise<WebModelProviderTestResult>;
-	saveImageModelProviders: (providers: Record<string, string>) => Promise<void>;
+	saveImageModelProviders: (providers: Record<string, string>, profiles?: Partial<Record<"fast" | "standard" | "precision", string[]>>) => Promise<void>;
 	removeModelProvider: (providerId: string) => Promise<void>;
 	saveProviderModel: (provider: string, input: WebProviderModelInput) => Promise<void>;
 	setProviderModelEnabled: (provider: string, modelId: string, enabled: boolean) => Promise<void>;

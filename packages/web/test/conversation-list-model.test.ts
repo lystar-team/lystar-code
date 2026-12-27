@@ -46,11 +46,9 @@ describe("conversation visible rows", () => {
 
 	it("工作过程与内部步骤分别使用各自的展开选择", () => {
 		const items = [{ kind: "work-process" as const, key: "process", items: [step] }];
-		expect(buildConversationListModel(items, options).rows.map((row) => row.key)).toEqual(["process"]);
-		const open = buildConversationListModel(items, {
-			...options,
-			expandedWorkProcesses: new Map([["process", true]]),
-		});
+		const closed = { ...options, expandedWorkProcesses: new Map([["process", false]]) };
+		expect(buildConversationListModel(items, closed).rows.map((row) => row.key)).toEqual(["process"]);
+		const open = buildConversationListModel(items, options);
 		expect(open.rows.map((row) => row.key)).toEqual(["process", "process:padding", "step", "step:padding", "answer"]);
 		expect(open.nodes[0]?.end).toBe(open.rows.length - 1);
 	});

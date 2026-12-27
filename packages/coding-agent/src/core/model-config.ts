@@ -117,6 +117,7 @@ const ChatModelDefinitionSchema = Type.Object({
 	nativeSteering: Type.Optional(NativeSteeringSettingSchema),
 	thinkingLevelMap: Type.Optional(ThinkingLevelMapSchema),
 	promptCache: Type.Optional(ModelPromptCacheSchema),
+	contextWindows: Type.Optional(Type.Array(Type.Integer({ minimum: 1 }), { uniqueItems: true })),
 	contextWindow: Type.Optional(
 		Type.Number({ exclusiveMinimum: 0, default: 128000, description: ModelFieldDescriptions.contextWindow }),
 	),
@@ -171,6 +172,7 @@ const ModelOverrideSchema = Type.Object({
 	inputLimits: ModelOverrideFields.inputLimits,
 	cost: ModelOverrideFields.cost,
 	promptCache: Type.Optional(ModelPromptCacheSchema),
+	contextWindows: Type.Optional(Type.Array(Type.Integer({ minimum: 1 }), { uniqueItems: true })),
 	contextWindow: Type.Optional(
 		Type.Number({ exclusiveMinimum: 0, description: ModelFieldDescriptions.contextWindow }),
 	),
@@ -238,6 +240,13 @@ const ImageModelProvidersSchema = Type.Record(Type.String({ minLength: 1 }), Typ
 
 const ModelsConfigProperties = {
 	providers: Type.Record(Type.String(), ProviderConfigSchema),
+	imageModelProfiles: Type.Optional(
+		Type.Object({
+			fast: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
+			standard: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
+			precision: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
+		}),
+	),
 	imageModelProviders: Type.Optional(ImageModelProvidersSchema),
 };
 
@@ -424,16 +433,19 @@ export async function saveModelsJsonProvider(
 export async function saveModelsJsonImageModelProvidersConfig(
 	modelsJsonPath: string,
 	imageModelProviders: ModelsJsonImageModelProviders,
+	profiles?: ImageProfiles,
 ): Promise<void> {
 	await updateModelsJson(modelsJsonPath, (config) => {
 		if (Object.keys(imageModelProviders).length === 0) delete config.imageModelProviders;
 		else config.imageModelProviders = structuredClone(imageModelProviders);
+		if (profiles) config.imageModelProfiles = structuredClone(profiles);
 	});
 }
 
 export async function clearModelsJsonImageModelProvidersConfig(modelsJsonPath: string): Promise<void> {
 	await updateModelsJson(modelsJsonPath, (config) => {
 		delete config.imageModelProviders;
+		delete config.imageModelProfiles;
 	});
 }
 export async function saveModelsJsonModel(
@@ -663,19 +675,26 @@ function deepFreeze<T>(value: T): T {
 	return Object.freeze(value);
 }
 
+type ImageProfiles = Partial<Record<"fast" | "standard" | "precision", string[]>>;
+
 /** One immutable load of models.json. */
 export class ModelConfig {
+	// Keep only the last immutable parse; still read the file to observe edits even with unchanged timestamps.
+	private static lastLoad?: { path: string; content: string; config: ModelConfig };
 	private readonly providers: ReadonlyMap<string, ModelsJsonProvider>;
 	private readonly imageModelProviders: ModelsJsonImageModelProviders | undefined;
+	readonly imageModelProfiles?: ImageProfiles;
 	private readonly error: string | undefined;
 
 	private constructor(
 		providers: ReadonlyMap<string, ModelsJsonProvider>,
 		imageModelProviders?: ModelsJsonImageModelProviders,
 		error?: string,
+		profiles?: ImageProfiles,
 	) {
 		this.providers = providers;
 		this.imageModelProviders = imageModelProviders;
+		this.imageModelProfiles = profiles;
 		this.error = error;
 	}
 
@@ -694,6 +713,8 @@ export class ModelConfig {
 			);
 		}
 
+		if (ModelConfig.lastLoad?.path === path && ModelConfig.lastLoad.content === content)
+			return ModelConfig.lastLoad.config;
 		let config: ModelsJson;
 		try {
 			config = parseModelsJson(stripBom(content), path);
@@ -708,7 +729,9 @@ export class ModelConfig {
 		const imageModelProviders = config.imageModelProviders
 			? deepFreeze(structuredClone(config.imageModelProviders))
 			: undefined;
-		return new ModelConfig(providers, imageModelProviders);
+		const result = new ModelConfig(providers, imageModelProviders, undefined, deepFreeze(config.imageModelProfiles));
+		ModelConfig.lastLoad = { path, content, config: result };
+		return result;
 	}
 
 	getProvider(providerId: string): ModelsJsonProvider | undefined {

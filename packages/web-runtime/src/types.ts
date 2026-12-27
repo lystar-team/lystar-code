@@ -97,6 +97,7 @@ export interface LiveMessageBlocks {
 export interface RuntimeSessionAsyncControls {
 	isConnected?(): boolean;
 	ownsSessionWriter?(): boolean;
+	canSuspend?(): boolean;
 	hasExternalClients?(): boolean;
 	getLiveMessage?(): LiveMessageBlocks | undefined;
 	readLiveMessage?(): Promise<LiveMessageBlocks | undefined>;
@@ -213,6 +214,7 @@ export interface ModelSummary {
 	reasoning: boolean;
 	fastModeSupported?: boolean;
 	input: ("text" | "image")[];
+	contextWindows?: number[];
 	contextWindow: number;
 	maxTokens: number;
 	cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
@@ -229,6 +231,7 @@ export interface ModelSummary {
 }
 
 export interface ImageModelSettings {
+	profiles?: Partial<Record<"fast" | "standard" | "precision", string[]>>;
 	providers: Record<string, string>;
 }
 
@@ -281,6 +284,7 @@ export interface ProviderModelInput {
 	input: ("text" | "image")[];
 	thinkingLevelMap?: Partial<Record<ThinkingLevel, string | null>>;
 	resetOverride?: boolean;
+	contextWindows?: number[];
 	contextWindow?: number;
 	maxTokens?: number;
 }
@@ -301,6 +305,7 @@ export interface SkillSummary {
 export interface RuntimeAdapter {
 	dispose?(): Promise<void>;
 	getSessionReadIndex?(): SessionReadIndex;
+	createSessionRecord?(cwd: string): Promise<SessionStateSnapshot>;
 	createSession(
 		cwd: string,
 		onUiRequest: UiRequestHandler,

@@ -15,10 +15,10 @@ export function LiveElapsedHeader({ startedAt }: { startedAt: number }) {
 	const label = formatElapsedDuration(elapsedMs);
 	return (
 		<div className="w-full" data-testid="live-elapsed">
-			<div className="pb-2 text-xs text-muted-foreground">{label ? `已处理 ${label}` : "已处理"}</div>
+			<div className="text-[13px] text-muted-foreground">{label ? `已处理 ${label}` : "已处理"}</div>
 			<div
 				aria-label="已处理耗时与回复分界"
-				className="w-full border-t border-border/50"
+				className="sr-only"
 				role="separator"
 			/>
 		</div>

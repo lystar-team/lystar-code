@@ -12,6 +12,7 @@ import { resolveToCwd } from "./path-utils.ts";
 import { normalizeDisplayText, renderToolPath, replaceTabs, str } from "./render-utils.ts";
 import { writeRenderers } from "./renderers/write.ts";
 import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
+import { holdFileWorkspace, sessionFilePath } from "./tool-workspace.ts";
 
 const writeSchema = Type.Object({
 	path: Type.String({
@@ -293,11 +294,12 @@ export function createWriteToolDefinition(
 		promptSnippet: writeToolSystemPromptContribution.snippet,
 		promptGuidelines: [...writeToolSystemPromptContribution.guidelines],
 		parameters: writeSchema,
-		getExecutionKeys: async (args) => {
+		getExecutionKeys: async (args, ctx) => {
 			if (!args || typeof args !== "object") return [];
 			const path = (args as { path?: unknown }).path;
 			if (typeof path !== "string") return [];
-			return [await getMutationQueueKey(resolveToCwd(path, cwd))];
+			const target = sessionFilePath(resolveToCwd(path, ctx?.cwd || cwd), options?.operations ? undefined : ctx);
+			return [await getMutationQueueKey(target)];
 		},
 		constrainedSampling: { type: "json_schema", strict: "prefer" },
 		async execute(
@@ -307,7 +309,9 @@ export function createWriteToolDefinition(
 			_onUpdate?,
 			ctx?: ExtensionContext,
 		) {
-			const absolutePath = resolveToCwd(path, ctx?.cwd || cwd);
+			const local = options?.operations ? undefined : ctx;
+			const absolutePath = sessionFilePath(resolveToCwd(path, ctx?.cwd || cwd), local);
+			const release = await holdFileWorkspace(absolutePath, local);
 			const dir = dirname(absolutePath);
 			return withFileMutationQueue(absolutePath, async () => {
 				// Do not reject from an abort event listener here: that would release the
@@ -338,10 +342,10 @@ export function createWriteToolDefinition(
 				throwIfAborted();
 
 				return {
-					content: [{ type: "text", text: `Successfully wrote to ${path}` }],
+					content: [{ type: "text" as const, text: `Successfully wrote to ${path}` }],
 					details: { path, ...getWriteDetails(previousContent, content, ops.readFile !== undefined) },
 				};
-			});
+			}).finally(release);
 		},
 		...writeRenderers,
 		renderCall(args, theme, context) {

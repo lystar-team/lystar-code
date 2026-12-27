@@ -22,6 +22,7 @@ import { findFile, readCandidates, resolveToCwd } from "./path-utils.ts";
 import { getTextOutput, renderToolPath, replaceTabs, str } from "./render-utils.ts";
 import { readRenderers } from "./renderers/read.ts";
 import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
+import { holdFileWorkspace } from "./tool-workspace.ts";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize, type TruncationResult, truncateHead } from "./truncate.ts";
 
 const readSchema = Type.Object({
@@ -611,10 +612,12 @@ export function createReadToolDefinition(
 					signal?.addEventListener("abort", onAbort, { once: true });
 
 					(async () => {
+						let release: (() => Promise<void>) | undefined;
 						try {
-							// Find the file and check it exists and is readable.
+							const candidates = readCandidates(path, ctx?.cwd || cwd, options?.operations ? undefined : ctx);
+							if (!options?.operations) release = await holdFileWorkspace(candidates[0].absolutePath, ctx);
 							const lookup = await findFile(
-								readCandidates(path, ctx?.cwd || cwd),
+								candidates,
 								(candidate) => ops.access(candidate),
 								options?.operations ? "custom" : "local",
 								signal,
@@ -710,6 +713,8 @@ export function createReadToolDefinition(
 						} catch (error: unknown) {
 							signal?.removeEventListener("abort", onAbort);
 							if (!aborted) reject(attachReadRecovery(normalizeReadFailure(error), path, cwd, ops));
+						} finally {
+							await release?.();
 						}
 					})();
 				},

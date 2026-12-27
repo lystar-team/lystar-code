@@ -289,6 +289,7 @@ export async function runRuntimeStream(service: WebRuntimeService, input: Readab
 				const priorityMutation =
 					message.type === "request" &&
 					(message.request.command === "create_session" ||
+						message.request.command === "prompt" ||
 						message.request.command === "stop_session" ||
 						message.request.command === "abort_operation");
 				const queueLane = priorityMutation
@@ -440,7 +441,12 @@ export async function runRuntimeStream(service: WebRuntimeService, input: Readab
 					});
 				} else if (priorityMutation) {
 					sealReadBatch();
-					lastMutation = Promise.all([handshake, lastMutation, lifecycleBarrier])
+					lastMutation = Promise.all([
+						handshake,
+						lastMutation,
+						lifecycleBarrier,
+						...(message.request.command === "prompt" ? pendingSessionReads(sessionPath) : []),
+					])
 						.then(() => handle())
 						.catch(fail);
 					processing = Promise.all([processing, lastMutation]).then(() => undefined);

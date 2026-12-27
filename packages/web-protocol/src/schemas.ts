@@ -185,7 +185,11 @@ export const ThinkingLevelSchema = Type.Union([
 ]);
 export type ThinkingLevel = Static<typeof ThinkingLevelSchema>;
 
-export const ModelRefSchema = StrictObject({ provider: Id, id: Id });
+export const ModelRefSchema = StrictObject({
+	provider: Id,
+	id: Id,
+	contextWindow: Type.Optional(Type.Integer({ minimum: 1 })),
+});
 export type ModelRef = Static<typeof ModelRefSchema>;
 
 export const AuthTypeSchema = Type.Union([Type.Literal("api_key"), Type.Literal("oauth")]);
@@ -222,6 +226,7 @@ export const ModelSummarySchema = StrictObject({
 	nativeSteeringOverride: Type.Optional(NativeSteeringSettingSchema),
 	nativeSteeringUnavailable: Type.Optional(Type.Boolean()),
 	input: Type.Array(ModelInputSchema, { minItems: 1, maxItems: 8 }),
+	contextWindows: Type.Optional(Type.Array(Type.Integer({ minimum: 1 }), { uniqueItems: true })),
 	contextWindow: Type.Integer({ minimum: 1 }),
 	maxTokens: Type.Integer({ minimum: 1 }),
 	cost: ModelCostSchema,
@@ -235,7 +240,10 @@ export const ModelSummarySchema = StrictObject({
 });
 export type ModelSummary = Static<typeof ModelSummarySchema>;
 
+const ImageOrder = Type.Optional(Type.Array(Id, { minItems: 1, uniqueItems: true }));
+const ImageProfiles = Type.Optional(StrictObject({ fast: ImageOrder, standard: ImageOrder, precision: ImageOrder }));
 export const ImageModelSettingsSchema = StrictObject({
+	profiles: ImageProfiles,
 	providers: Type.Record(Id, Id),
 });
 export type ImageModelSettings = Static<typeof ImageModelSettingsSchema>;
@@ -265,6 +273,7 @@ export const ModelOptionSchema = StrictObject({
 	name: Type.String({ minLength: 1, maxLength: 4096 }),
 	reasoning: Type.Boolean(),
 	fastModeSupported: Type.Optional(Type.Boolean()),
+	contextWindows: Type.Optional(Type.Array(Type.Integer({ minimum: 1 }), { uniqueItems: true })),
 	contextWindow: Type.Integer({ minimum: 1 }),
 	supportedThinkingLevels: Type.Array(ThinkingLevelSchema, { maxItems: 8 }),
 });
@@ -2023,6 +2032,7 @@ export const CommandSchema = Type.Union([
 	StrictObject({
 		command: Type.Literal("create_session"),
 		cwd: Type.String({ minLength: 1 }),
+		deferActivation: Type.Optional(Type.Boolean()),
 		profileId: Type.Optional(Id),
 		roomAgent: Type.Optional(Type.Boolean()),
 		suppressInfoNotifications: Type.Optional(Type.Boolean()),
@@ -2032,6 +2042,7 @@ export const CommandSchema = Type.Union([
 	StrictObject({
 		command: Type.Literal("acquire_session"),
 		sessionPath: Type.String({ minLength: 1 }),
+		deferActivation: Type.Optional(Type.Boolean()),
 		clientInstanceId: Id,
 	}),
 	StrictObject({ command: Type.Literal("inspect_session"), sessionPath: Type.String({ minLength: 1 }) }),
@@ -2139,6 +2150,7 @@ export const CommandSchema = Type.Union([
 	StrictObject({
 		command: Type.Literal("set_image_model_settings"),
 		providers: Type.Record(Id, Id),
+		profiles: ImageProfiles,
 		clientInstanceId: Id,
 		clientRequestId: Id,
 	}),
@@ -2202,6 +2214,7 @@ export const CommandSchema = Type.Union([
 		thinkingLevelMap: Type.Optional(ModelThinkingLevelMapSchema),
 		resetOverride: Type.Optional(Type.Boolean()),
 		input: Type.Array(ModelInputSchema, { minItems: 1 }),
+		contextWindows: Type.Optional(Type.Array(Type.Integer({ minimum: 1 }), { uniqueItems: true })),
 		contextWindow: Type.Optional(Type.Integer({ minimum: 1 })),
 		maxTokens: Type.Optional(Type.Integer({ minimum: 1 })),
 		clientInstanceId: Id,
@@ -2714,7 +2727,11 @@ export const ResponseEnvelopeSchema = Type.Union([
 export const ServerEventSchema = Type.Union([
 	StrictObject({ type: Type.Literal("session_snapshot"), snapshot: SessionStateSnapshotSchema }),
 	StrictObject({ type: Type.Literal("session_removed"), sessionPath: Type.String({ minLength: 1 }) }),
-	StrictObject({ type: Type.Literal("sessions_changed"), cwd: Type.String({ minLength: 1 }) }),
+	StrictObject({
+		type: Type.Literal("sessions_changed"),
+		cwd: Type.String({ minLength: 1 }),
+		addedSessionIds: Type.Optional(Type.Array(Id, { minItems: 1, maxItems: 64 })),
+	}),
 	StrictObject({
 		type: Type.Literal("project_files_changed"),
 		cwd: Id,

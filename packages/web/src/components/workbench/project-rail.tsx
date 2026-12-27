@@ -504,20 +504,22 @@ export const ProjectRail = memo(function ProjectRail({
 		projectId: string,
 		agentProfile?: Pick<SubagentConfig, "id" | "name" | "icon">,
 	) => {
-		pendingNewSessionRef.current = { projectId, knownIds: new Set(sessionsById.keys()) };
+		const pending = { projectId, knownIds: new Set(sessionsById.keys()) };
+		pendingNewSessionRef.current = pending;
 		try {
-			if (projectId !== state.currentProjectId) await actions.selectProject(projectId);
-			const createdSessionId = await actions.createSession(agentProfile);
+			const creating = actions.createSession(agentProfile, projectId);
+			if (!agentProfile) onNavigate?.();
+			const createdSessionId = await creating;
 			if (!createdSessionId) return;
-			if (pendingNewSessionRef.current) {
+			if (pendingNewSessionRef.current === pending) {
 				setQuery("");
 				changeSessionTab("all", createdSessionId);
 			}
-			onNavigate?.();
+			if (agentProfile) onNavigate?.();
 		} catch (error) {
 			actions.showToast(error instanceof Error ? error.message : String(error), "error");
 		} finally {
-			pendingNewSessionRef.current = undefined;
+			if (pendingNewSessionRef.current === pending) pendingNewSessionRef.current = undefined;
 		}
 	};
 
@@ -1520,7 +1522,7 @@ export const ProjectRail = memo(function ProjectRail({
 					}}
 				>
 					<MessageSquarePlus className="size-4 shrink-0" />
-					<span className="project-list-item-label min-w-0 truncate">新对话</span>
+					<span className="project-list-item-label min-w-0 truncate">{state.newSessionDraft?.failed ? "重试新建" : "新对话"}</span>
 				</Button>
 				<Button
 					aria-label="新建智能体会话"

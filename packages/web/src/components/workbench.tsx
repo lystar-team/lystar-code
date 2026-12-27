@@ -238,7 +238,7 @@ export function Workbench({
 	const connection = connectionPresentation(state);
 	const sessionTitleText = state.session
 		? resolvedSessionTitle(state.session, currentSessionSummary)
-		: currentProject?.name || "选择会话";
+		: state.newSessionDraft ? "新对话" : currentProject?.name || "选择会话";
 	const roomProject = projects.find((project) => project.id === roomWorkspace.selectedRoomProjectId);
 	const viewTitle =
 		workspaceMode === "rooms" ? roomWorkspace.selectedRoom?.room.title || "智能体协作" : sessionTitleText;

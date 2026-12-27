@@ -11,10 +11,12 @@ import { Button } from "../../ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../../ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../ui/dialog";
 import { Input } from "../../ui/input";
-import { ScrollArea } from "../../ui/scroll-area";
+import { ImageModelSettings } from "./image-model-settings";
+import { VirtualList } from "../../ui/virtual-list";
+import { formatContextTokens } from "../context-ring";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../ui/select";
 import { Switch } from "../../ui/switch";
-import { Tabs, TabsContent } from "../../ui/tabs";
+import { Tabs } from "../../ui/tabs";
 import {
 	THINKING_LEVEL_LABELS,
 	VISIBLE_THINKING_LEVELS,
@@ -66,6 +68,7 @@ type ModelDraft = {
 	thinkingLevelMap: Record<string, string | null>;
 	input: ("text" | "image")[];
 	contextWindow: string;
+	contextWindows: string;
 	maxTokens: string;
 };
 
@@ -82,21 +85,16 @@ const MODEL_PROVIDER_API_OPTIONS = [
 	{ value: "pi-messages", label: "Pi Messages" },
 ] as const;
 
-const IMAGE_MODEL_OPTIONS = [
-	{ value: "gpt-image-1", label: "GPT Image 1" },
-	{ value: "gpt-image-2", label: "GPT Image 2" },
-	{ value: "gpt-image-2.5-flare", label: "GPT Image 2.5 Flare" },
-	{ value: "gpt-image-2.5-sunburst", label: "GPT Image 2.5 Sunburst" },
-] as const;
-
-const IMAGE_PROVIDER_MODE_TABS: readonly WorkbenchTabOption<"shared" | "per-model">[] = [
-	{ icon: SlidersHorizontal, label: "统一配置", value: "shared" },
-	{ icon: ListChecks, label: "单独配置", value: "per-model" },
-];
+const MODEL_TABS = [
+	{ value: "providers", label: "供应商", icon: Wrench },
+	{ value: "models", label: "模型管理", icon: ListChecks },
+	{ value: "images", label: "生图模型", icon: SlidersHorizontal },
+	{ value: "defaults", label: "任务默认值", icon: Settings },
+] as const satisfies readonly WorkbenchTabOption<string>[];
+type ModelTab = (typeof MODEL_TABS)[number]["value"];
 
 const FOLLOW_CURRENT_SESSION_MODEL = "__follow_current_session_model__";
-const FOLLOW_CURRENT_IMAGE_PROVIDER = "__follow_current_image_provider__";
-const MIXED_IMAGE_PROVIDER = "__mixed_image_provider__";
+
 
 function titleModelReference(model: { provider: string; id: string }): string {
 	return `${model.provider}/${model.id}`;
@@ -206,7 +204,8 @@ export function ModelSettings({ state, actions }: { state: WorkbenchState; actio
 	>({ state: "idle" });
 	const [providerTab, setProviderTab] = useState<"custom" | "builtin">("custom");
 	const [modelListProviderId, setModelListProviderId] = useState<string | null>(null);
-	const [imageProviderMode, setImageProviderMode] = useState<"shared" | "per-model">("shared");
+	const [tab, setTab] = useState<ModelTab>("providers");
+	const [query, setQuery] = useState("");
 	const orderedProviders = useMemo(
 		() =>
 			[...state.providers].sort((left, right) => {
@@ -225,31 +224,17 @@ export function ModelSettings({ state, actions }: { state: WorkbenchState; actio
 	const activeProvider = visibleProviders.some((provider) => provider.id === selectedProvider)
 		? selectedProvider
 		: visibleProviders[0]?.id || "";
-	const imageModelProviders = state.imageModelProviders ?? {};
-	const activeImageProviders = orderedProviders.filter((provider) => provider.authenticated);
-	const imageProviderOptions = [
-		{ value: FOLLOW_CURRENT_IMAGE_PROVIDER, label: "跟随当前会话供应商" },
-		...activeImageProviders.map((provider) => ({ value: provider.id, label: provider.name })),
-	];
-	const imageProviderById = new Map(imageProviderOptions.map((option) => [option.value, option.label]));
-	const configuredImageProviders = IMAGE_MODEL_OPTIONS.map((option) => imageModelProviders[option.value]).filter(
-		(provider): provider is string => Boolean(provider),
-	);
-	const sharedImageProvider =
-		configuredImageProviders.length === IMAGE_MODEL_OPTIONS.length &&
-		configuredImageProviders.every((provider) => provider === configuredImageProviders[0])
-			? configuredImageProviders[0]
-			: configuredImageProviders.length === 0
-				? FOLLOW_CURRENT_IMAGE_PROVIDER
-				: MIXED_IMAGE_PROVIDER;
-
-	const modelListProvider = modelListProviderId
-		? state.providers.find((provider) => provider.id === modelListProviderId)
-		: undefined;
-	const modelListModels = modelListProviderId
-		? state.models.filter((model) => model.provider === modelListProviderId)
-		: [];
-	const disabledModelIds = modelListProvider?.disabledModels ?? [];
+	const catalogProvider = modelListProviderId ?? (activeProvider || orderedProviders[0]?.id);
+	const modelListProvider = orderedProviders.find((item) => item.id === catalogProvider);
+	const catalog = useMemo(() => {
+		const filter = query.trim().toLowerCase();
+		const rows: { id: string; model?: WorkbenchState["models"][number] }[] = [];
+		for (const model of state.models) {
+			if (model.provider === catalogProvider && (model.id + " " + model.name).toLowerCase().includes(filter)) rows.push({ id: model.id, model });
+		}
+		for (const id of modelListProvider?.disabledModels ?? []) if (id.toLowerCase().includes(filter)) rows.push({ id });
+		return rows;
+	}, [state.models, catalogProvider, modelListProvider, query]);
 	const sessionNameModel = state.sessionNameSettings?.model;
 	const sessionModelRef = state.session?.model;
 	const currentSessionModel = sessionModelRef
@@ -289,15 +274,7 @@ export function ModelSettings({ state, actions }: { state: WorkbenchState; actio
 		setProviderTest({ state: "idle" });
 	}, [providerDraft?.provider, providerDraft?.baseUrl, providerDraft?.api, providerDraft?.apiKey]);
 
-	useEffect(() => {
-		const configuredProviders = Object.values(state.imageModelProviders ?? {});
-		if (
-			configuredProviders.length > 0 &&
-			(configuredProviders.length < IMAGE_MODEL_OPTIONS.length || new Set(configuredProviders).size > 1)
-		) {
-			setImageProviderMode("per-model");
-		}
-	}, [state.imageModelProviders]);
+
 
 	useEffect(() => {
 		if (selectedProvider && visibleProviders.some((provider) => provider.id === selectedProvider)) return;
@@ -307,6 +284,8 @@ export function ModelSettings({ state, actions }: { state: WorkbenchState; actio
 	const viewProviderModels = (providerId: string) => {
 		setSelectedProvider(providerId);
 		setModelListProviderId(providerId);
+		setQuery("");
+		setTab("models");
 	};
 
 	const toggleProviderVisibility = (providerId: string, visible: boolean) => {
@@ -351,6 +330,7 @@ export function ModelSettings({ state, actions }: { state: WorkbenchState; actio
 			thinkingLevelMap: editableThinkingLevelMap(model),
 			input: (model?.input ?? ["text"]) as ("text" | "image")[],
 			contextWindow: model ? String(model.contextWindow) : "",
+			contextWindows: model?.contextWindows?.map((value) => value % 1000 === 0 ? formatContextTokens(value) : String(value)).join(", ") ?? "",
 			maxTokens: model ? String(model.maxTokens) : "",
 		});
 	};
@@ -441,6 +421,14 @@ export function ModelSettings({ state, actions }: { state: WorkbenchState; actio
 				modelDraft.isNew || api !== modelDraft.originalApi || baseUrl !== modelDraft.originalBaseUrl;
 			const contextWindow = Number(modelDraft.contextWindow);
 			const maxTokens = Number(modelDraft.maxTokens);
+			const contextWindows = modelDraft.contextWindows.split(/[,，\s]+/u).filter(Boolean).map((value) => {
+				const match = /^(\d+(?:\.\d+)?)([km]?)$/iu.exec(value);
+				if (!match) return NaN;
+				return Number(match[1]) * (match[2] ? match[2].toLowerCase() === "m" ? 1_000_000 : 1_000 : 1);
+			});
+			if (contextWindows.some((value) => !Number.isSafeInteger(value) || value < 1 || value > contextWindow))
+				throw new Error("请填写不超过最大上下文的正整数档位，可使用 K、M 单位");
+			if (new Set(contextWindows).size !== contextWindows.length) throw new Error("上下文档位不能重复");
 			await actions.saveProviderModel(modelDraft.provider, {
 				id,
 				...(renamed ? { previousId: modelDraft.previousId } : {}),
@@ -452,6 +440,7 @@ export function ModelSettings({ state, actions }: { state: WorkbenchState; actio
 				...(modelDraft.manualThinking ? { thinkingLevelMap: modelDraft.thinkingLevelMap } : {}),
 				input: modelDraft.input,
 				...(Number.isSafeInteger(contextWindow) && contextWindow > 0 ? { contextWindow } : {}),
+				contextWindows,
 				...(Number.isSafeInteger(maxTokens) && maxTokens > 0 ? { maxTokens } : {}),
 			});
 			setModelDraft(null);
@@ -523,6 +512,10 @@ export function ModelSettings({ state, actions }: { state: WorkbenchState; actio
 
 	return (
 		<div className="grid min-w-0 gap-6 md:grid-cols-2">
+			<Tabs value={tab} onValueChange={(value) => setTab(value as ModelTab)} className="col-span-full min-w-0">
+				<WorkbenchTabBar activeId={tab} tabs={MODEL_TABS} label="模型配置" />
+			</Tabs>
+			{tab === "defaults" && <>
 			<SettingSection title="会话标题模型">
 				<p className="text-sm text-muted-foreground">用于新会话的自动命名，不会更改已有会话名称。</p>
 				{state.sessionNameSettingsError ? (
@@ -692,93 +685,11 @@ export function ModelSettings({ state, actions }: { state: WorkbenchState; actio
 					</CardContent>
 				</Card>
 			</SettingSection>
-			<SettingSection title="生图模型" className="md:col-span-2">
-				<Card className="min-w-0 rounded-xl py-0 shadow-none">
-					<CardContent className="grid min-w-0 gap-4 p-3">
-						<Tabs
-							value={imageProviderMode}
-							onValueChange={(value) => setImageProviderMode(value as "shared" | "per-model")}
-							className="gap-3"
-						>
-							<WorkbenchTabBar
-								activeId={imageProviderMode}
-								tabs={IMAGE_PROVIDER_MODE_TABS}
-								label="生图供应商配置方式"
-								className="self-start"
-							/>
-							<TabsContent value="shared" className="grid min-w-0 gap-2 sm:max-w-md">
-								<label className="text-sm font-medium" htmlFor="image-provider-shared">供应商</label>
-								<Select
-									value={sharedImageProvider}
-									onValueChange={(value) => {
-										const providers =
-											value === FOLLOW_CURRENT_IMAGE_PROVIDER
-												? {}
-												: Object.fromEntries(IMAGE_MODEL_OPTIONS.map((option) => [option.value, value]));
-										void actions.saveImageModelProviders(providers);
-									}}
-								>
-									<SelectTrigger id="image-provider-shared" className="h-9 w-full min-w-0 overflow-hidden">
-										<SelectValue placeholder="选择已生效供应商" />
-									</SelectTrigger>
-									<SelectContent>
-										<SelectItem value={FOLLOW_CURRENT_IMAGE_PROVIDER}>跟随当前会话供应商</SelectItem>
-										{sharedImageProvider === MIXED_IMAGE_PROVIDER ? (
-											<SelectItem value={MIXED_IMAGE_PROVIDER} disabled>当前为单独配置</SelectItem>
-										) : null}
-										{sharedImageProvider !== FOLLOW_CURRENT_IMAGE_PROVIDER &&
-										sharedImageProvider !== MIXED_IMAGE_PROVIDER &&
-										!imageProviderById.has(sharedImageProvider) ? (
-											<SelectItem value={sharedImageProvider} disabled>{sharedImageProvider}（当前配置）</SelectItem>
-										) : null}
-										{activeImageProviders.map((provider) => (
-											<SelectItem key={provider.id} value={provider.id}>{provider.name}</SelectItem>
-										))}
-									</SelectContent>
-								</Select>
-							</TabsContent>
-							<TabsContent value="per-model" className="grid min-w-0 gap-2">
-								<div className="grid gap-2 sm:grid-cols-2">
-									{IMAGE_MODEL_OPTIONS.map((option) => {
-										const providerId = imageModelProviders[option.value];
-										const provider = providerId ? state.providers.find((item) => item.id === providerId) : undefined;
-										return (
-											<div key={option.value} className="grid min-w-0 gap-1.5">
-												<div className="flex items-center justify-between gap-2">
-													<label className="truncate text-sm" htmlFor={`image-provider-${option.value}`}>{option.label}</label>
-													{provider?.authenticated ? <Badge className="h-5 px-1.5 text-[10px]" variant="secondary">已连接</Badge> : null}
-												</div>
-												<Select
-													value={providerId ?? FOLLOW_CURRENT_IMAGE_PROVIDER}
-													onValueChange={(value) => {
-														const providers = { ...imageModelProviders };
-														if (value === FOLLOW_CURRENT_IMAGE_PROVIDER) delete providers[option.value];
-														else providers[option.value] = value;
-														void actions.saveImageModelProviders(providers);
-													}}
-												>
-													<SelectTrigger id={`image-provider-${option.value}`} className="h-9 w-full min-w-0 overflow-hidden">
-														<SelectValue />
-													</SelectTrigger>
-													<SelectContent>
-														<SelectItem value={FOLLOW_CURRENT_IMAGE_PROVIDER}>跟随当前会话供应商</SelectItem>
-														{providerId && !imageProviderById.has(providerId) ? (
-															<SelectItem value={providerId} disabled>{providerId}（当前配置）</SelectItem>
-														) : null}
-														{activeImageProviders.map((item) => (
-															<SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>
-														))}
-													</SelectContent>
-												</Select>
-											</div>
-										);
-									})}
-								</div>
-							</TabsContent>
-						</Tabs>
-					</CardContent>
-				</Card>
-			</SettingSection>
+			</>}
+			{!state.modelSettingsLoading && <div className={cn("col-span-full min-w-0", tab !== "images" && "hidden")}>
+				<ImageModelSettings state={state} actions={actions} />
+			</div>}
+			{tab === "providers" && (
 			<SettingSection title="模型供应商" className="md:col-span-2">
 				<div className="flex min-w-0 flex-col items-stretch justify-between gap-3 sm:flex-row sm:items-center">
 					<p className="text-sm text-muted-foreground">管理供应商、目录来源和在模型选择器中的显示状态。</p>
@@ -926,123 +837,40 @@ export function ModelSettings({ state, actions }: { state: WorkbenchState; actio
 						<p className="text-xs text-muted-foreground">已隐藏的供应商仍保留配置，可通过右侧开关重新显示。</p>
 					) : null}
 				</Tabs>
-			</SettingSection>
-
-			<Dialog
-				open={Boolean(modelListProviderId)}
-				onOpenChange={(open) => {
-					if (!open) setModelListProviderId(null);
-				}}
-			>
-				<DialogContent className="w-[calc(100%-1rem)] max-w-[calc(100%-1rem)] max-h-[min(720px,calc(100vh-2rem))] overflow-hidden sm:max-w-2xl">
-					<DialogHeader>
-						<DialogTitle>{modelListProvider?.name ?? modelListProviderId} 的模型</DialogTitle>
-						<DialogDescription>查看当前供应商可用的模型，并按需调整模型配置。</DialogDescription>
-					</DialogHeader>
-					<div className="flex shrink-0">
-						<Button
-							type="button"
-							variant="outline"
-							onClick={() => {
-								if (modelListProviderId) openModel(modelListProviderId);
-							}}
-							disabled={!modelListProviderId}
-						>
-							<Plus className="size-4" />
-							新增模型
-						</Button>
+			</SettingSection>)}
+			{tab === "models" && <SettingSection title="模型管理" className="col-span-full">
+				<div className="flex flex-wrap gap-2">
+					<Select value={catalogProvider ?? ""} onValueChange={viewProviderModels}>
+						<SelectTrigger aria-label="选择模型供应商" className="min-w-32"><SelectValue placeholder="选择供应商" /></SelectTrigger>
+						<SelectContent>{orderedProviders.map((item) => <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>)}</SelectContent>
+					</Select>
+					<Input type="search" className="min-w-32 flex-1" aria-label="搜索模型" placeholder="搜索名称或模型 ID" value={query} onChange={(event) => setQuery(event.target.value)} />
+					<Button disabled={!catalogProvider} onClick={() => catalogProvider && openModel(catalogProvider)}><Plus />新增模型</Button>
+				</div>
+				<div className="overflow-hidden rounded-xl border">
+					<div className="flex items-center gap-3 border-b bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
+						<span className="flex-1">模型 · {catalog.length}</span><span className="hidden w-24 sm:block">上下文</span><span className="hidden w-20 sm:block">最大输出</span><span className="w-24 text-right">编辑 / 启用</span>
 					</div>
-					<ScrollArea className="max-h-[min(560px,calc(100vh-12rem))] pr-3">
-						<div className="grid gap-1">
-							{modelListModels.length || disabledModelIds.length ? (
-								<>
-									{modelListModels.map((model) => (
-										<div
-											key={`${model.provider}/${model.id}`}
-											className="flex items-center gap-2 rounded-md px-2 py-2 hover:bg-accent/60"
-										>
-											<ModelBrandIcon providerId={model.provider} modelId={model.id} name={model.name} small />
-											<div className="min-w-0 flex-1">
-												<p className="truncate text-sm font-medium">{formatModelDisplayName(model)}</p>
-												<p className="truncate font-mono text-xs text-muted-foreground">{model.id}</p>
-												<p className="mt-1 text-xs text-muted-foreground">
-													上下文 {model.contextWindow.toLocaleString()} · 最大输出 {model.maxTokens.toLocaleString()} ·{" "}
-													{model.reasoning ? "支持思考" : "普通模型"}
-													{model.capabilitiesPending ? " · 部分能力待补充" : ""}
-												</p>
-											</div>
-											<div className="flex shrink-0 items-center gap-1">
-												<Badge
-													variant={
-														model.capabilitiesPending
-															? "outline"
-															: model.hasOverrides
-																? "secondary"
-																: "outline"
-													}
-												>
-													{model.capabilitiesPending
-														? "待补充"
-														: model.hasOverrides
-															? "手工覆盖"
-															: "自动匹配"}
-												</Badge>
-												<Button
-													size="icon"
-													variant="ghost"
-													onClick={() => openModel(model.provider, model)}
-													aria-label={`编辑 ${formatModelDisplayName(model)}`}
-												>
-													<Settings className="size-4" />
-												</Button>
-												<div className="flex items-center gap-1 px-1" title="启用后显示在模型选择器">
-													<Switch
-														className="h-5 w-10"
-														checked={pendingModelToggles[titleModelReference(model)] ?? true}
-														disabled={pendingModelToggles[titleModelReference(model)] !== undefined}
-														onCheckedChange={(checked) => void toggleModelEnabled(model.provider, model.id, checked)}
-														aria-label={`禁用 ${model.id}`}
-													/>
-												</div>
-											</div>
-										</div>
-									))}
-									{disabledModelIds.length ? (
-										<p className="px-2 pt-3 pb-1 text-xs font-medium text-muted-foreground">已禁用</p>
-									) : null}
-									{disabledModelIds.map((modelId) => (
-										<div
-											key={modelId}
-											className="flex items-center gap-2 rounded-md px-2 py-2 opacity-65 hover:bg-accent/60"
-										>
-											<MonochromeProviderIcon providerId={modelListProviderId ?? ""} small />
-											<div className="min-w-0 flex-1">
-												<p className="truncate font-mono text-sm font-medium">{modelId}</p>
-												<p className="mt-1 text-xs text-muted-foreground">已禁用，不显示在模型选择器</p>
-											</div>
-											<div className="flex shrink-0 items-center gap-1">
-												<div className="flex items-center gap-1 px-1" title="启用后显示在模型选择器">
-													<Switch
-														className="h-5 w-10"
-														checked={pendingModelToggles[titleModelReference({ provider: modelListProviderId ?? "", id: modelId })] ?? false}
-														disabled={pendingModelToggles[titleModelReference({ provider: modelListProviderId ?? "", id: modelId })] !== undefined}
-														onCheckedChange={(checked) =>
-															void toggleModelEnabled(modelListProviderId ?? "", modelId, checked)
-														}
-														aria-label={`启用 ${modelId}`}
-													/>
-												</div>
-											</div>
-										</div>
-									))}
-								</>
-							) : (
-								<div className="py-10 text-center text-sm text-muted-foreground">当前供应商暂无模型</div>
-							)}
-						</div>
-					</ScrollArea>
-				</DialogContent>
-			</Dialog>
+					{catalogProvider && catalog.length ? <VirtualList key={catalogProvider + query} items={catalog} estimateSize={() => 62} getKey={(row) => row.id}
+						className="h-[min(58vh,580px)]" renderItem={({ id, model }) => {
+							const pending = pendingModelToggles[titleModelReference({ provider: catalogProvider, id })];
+							return <div className="flex h-[62px] items-center gap-3 border-b px-3 hover:bg-muted/40">
+								<div className="flex min-w-0 flex-1 items-center gap-2">
+									<ModelBrandIcon plain providerId={catalogProvider} modelId={id} name={model?.name ?? id} />
+									<div className="min-w-0"><div className="truncate font-medium">{model ? formatModelDisplayName(model) : id}</div>
+										<div className="truncate text-xs text-muted-foreground" title={id}>{model ? [id, model.reasoning && "思考", model.capabilitiesPending ? "待补充" : model.hasOverrides ? "手工覆盖" : "自动匹配"].filter(Boolean).join(" · ") : "已禁用"}</div>
+									</div>
+								</div>
+								<span className="hidden w-24 truncate tabular-nums sm:block">{model ? formatContextTokens(model.contextWindow) : "—"}</span>
+								<span className="hidden w-20 tabular-nums sm:block">{model ? formatContextTokens(model.maxTokens) : "—"}</span>
+								<div className="flex w-24 items-center justify-end gap-3">
+									{model && <Button size="icon-sm" variant="ghost" aria-label={"编辑 " + id} onClick={() => openModel(catalogProvider, model)}><Settings /></Button>}
+									<Switch checked={pending ?? Boolean(model)} disabled={pending !== undefined} aria-label={model ? "禁用 " + id : "启用 " + id} onCheckedChange={(enabled) => void toggleModelEnabled(catalogProvider, id, enabled)} />
+								</div>
+							</div>;
+						}} /> : <p className="py-10 text-center text-muted-foreground">{query ? "没有匹配的模型" : "当前供应商暂无模型"}</p>}
+				</div>
+			</SettingSection>}
 			<Dialog
 				open={Boolean(removeTarget)}
 				onOpenChange={(open) => {
@@ -1265,7 +1093,7 @@ export function ModelSettings({ state, actions }: { state: WorkbenchState; actio
 					if (!open) setModelDraft(null);
 				}}
 			>
-				<DialogContent className="w-[calc(100%-1rem)] max-w-[calc(100%-1rem)] max-h-[min(720px,calc(100vh-2rem))] overflow-y-auto sm:max-w-lg">
+				<DialogContent className="inset-y-0 right-0 left-auto h-dvh max-h-dvh w-full max-w-full translate-x-0 translate-y-0 content-start overflow-y-auto rounded-none sm:max-w-xl">
 					<DialogHeader>
 						<DialogTitle>{modelDraft?.isNew ? "新增模型" : "编辑模型配置"}</DialogTitle>
 						<DialogDescription>自动匹配结果可按需调整，手工调整后会保留。</DialogDescription>
@@ -1426,7 +1254,7 @@ export function ModelSettings({ state, actions }: { state: WorkbenchState; actio
 							<div className="grid gap-3 sm:grid-cols-2">
 								<div className="grid gap-2">
 									<label className="text-sm font-medium" htmlFor="model-context">
-										上下文长度
+										最大上下文长度
 									</label>
 									<Input
 										id="model-context"
@@ -1451,6 +1279,11 @@ export function ModelSettings({ state, actions }: { state: WorkbenchState; actio
 									/>
 								</div>
 							</div>
+						<div className="grid gap-2">
+							<label className="font-medium" htmlFor="model-windows">上下文档位</label>
+							<Input id="model-windows" value={modelDraft.contextWindows} placeholder="例如 400K, 200K, 1M" onChange={(event) => setModelDraft({ ...modelDraft, contextWindows: event.target.value })} />
+							<p className="text-xs text-muted-foreground">用逗号分隔，首项为默认窗口。留空时使用模型上限。</p>
+						</div>
 							<DialogFooter>
 								<div className="mr-auto">
 									{!modelDraft.isNew ? (

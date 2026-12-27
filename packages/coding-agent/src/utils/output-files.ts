@@ -1,8 +1,7 @@
 /**
  * Output files: files pi writes so the model can use output it was not shown in full, such as the
  * full text of truncated tool output, binary MCP resources, and images shown by codemode scripts.
- * Every output file is created here, so where they are stored can change in one place. Today they
- * go to the OS temp directory.
+ * Managed Web tools use a disk spool. Other callers keep the OS temp directory.
  */
 
 import { randomBytes } from "node:crypto";
@@ -16,7 +15,10 @@ const OUTPUT_FILE_MODE = 0o600;
 
 /** A new, unused path: `<dir>/<prefix>-<random hex><extension>`. `extension` includes the dot. */
 function createOutputFilePath(prefix: string, extension: string): string {
-	return join(tmpdir(), `${prefix}-${randomBytes(8).toString("hex")}${extension}`);
+	return join(
+		process.env.LYSTAR_WEB_OUTPUT_DIR ?? tmpdir(),
+		`${prefix}-${randomBytes(8).toString("hex")}${extension}`,
+	);
 }
 
 /** Write `data` to a new output file and return its path. */
@@ -48,6 +50,7 @@ export function createOutputFileStream(prefix: string, extension: string): Outpu
 	const path = createOutputFilePath(prefix, extension);
 	const stream: WriteStream = createWriteStream(path, { mode: OUTPUT_FILE_MODE, flags: "wx" });
 	let result: OutputFileResult = { kind: "saved", path };
+	let written = 0;
 	let opened = false;
 	let removed: Promise<void> | undefined;
 	stream.once("open", () => {
@@ -68,7 +71,16 @@ export function createOutputFileStream(prefix: string, extension: string): Outpu
 		},
 		write(data) {
 			// Not after a failure, and not after `close()`: a write after `end()` would fail the file.
-			if (result.kind === "saved" && stream.writable) stream.write(data);
+			if (result.kind !== "saved" || !stream.writable) return;
+			if (process.env.LYSTAR_WEB_OUTPUT_DIR) {
+				written += Buffer.byteLength(data);
+				// The shell cannot await drain here. Drop the spool rather than buffer unlimited stdout in RAM.
+				if (written > 32 * 1024 ** 2 || stream.writableLength > 4 * 1024 ** 2) {
+					stream.destroy(new Error("命令输出文件超过 32 MiB 或写入积压超过 4 MiB"));
+					return;
+				}
+			}
+			stream.write(data);
 		},
 		async close() {
 			// A stream destroyed by an error is already closing; `end()` would do nothing.

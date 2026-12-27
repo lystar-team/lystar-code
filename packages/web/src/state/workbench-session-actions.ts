@@ -33,7 +33,9 @@ import {
 import {
 	cacheSessionDetail,
 	invalidateCachedSessionSubscription,
+	pendingSessionRelease,
 	readCachedSessionDetail,
+	releaseIdleSession,
 	sessionDetailCacheFromState,
 	type CachedSessionDetail,
 } from "./workbench-session-cache.ts";
@@ -199,10 +201,17 @@ export function useWorkbenchSessionActions({
 						pending = true;
 					}
 					try {
+						const releasing = pendingSessionRelease(sessionId);
+						if (releasing) {
+							await releasing;
+							if (selectionRef.current !== selection) return;
+						}
 						const controlled = await webApi.control(sessionId);
 						if (stateRef.current.sessionId === sessionId && selectionRef.current === selection) {
 							updateState((current) => applyControl(updatePendingSessionControl(current, sessionId, -1, controlled), controlled));
 							pending = false;
+						} else if (controlled.owned && stateRef.current.sessionId !== sessionId && !sessionDetailCacheRef.current.get(sessionId)?.subscription) {
+							releaseIdleSession(sessionId);
 						}
 						return controlled;
 					} catch (error) {
@@ -272,20 +281,22 @@ export function useWorkbenchSessionActions({
 				if (sessionChanged) sessionTreeRequestRef.current++;
 				const socket = socketRef.current;
 				const previousSeq = previous.sessionId ? sessionDetailSeqRef.current.get(previous.sessionId) : undefined;
+				// 先提升目标会话的 LRU 顺序，避免缓存当前页时把即将恢复的 Worker 淘汰。
+				const cached = readCachedSessionDetail(sessionDetailCacheRef.current, sessionId);
 				const previousSubscription = socket?.readyState === WebSocket.OPEN && previous.sessionReady &&
 					previous.lease && !previous.readOnly && !previous.transcriptLoading &&
 					!previous.sessionError && !previous.transcriptError && !previous.subagentsError &&
-					hasActiveSessionWork(previous) && previousSeq !== undefined
-						? { socket, seq: previousSeq } : undefined;
+					previous.transcriptPageLoaded && previousSeq !== undefined
+						? { socket, seq: previousSeq, idle: !hasActiveSessionWork(previous) } : undefined;
 				if (previous.sessionId && previous.sessionId !== sessionId) {
 					cacheSessionDetail(
 						sessionDetailCacheRef.current,
 						previous.sessionId,
 						sessionDetailCacheFromState(previous),
 						previousSubscription,
+						sessionId,
 					);
 				}
-				const cached = readCachedSessionDetail(sessionDetailCacheRef.current, sessionId);
 				if (socket && selectedProjectId) {
 					if (previous.currentProjectId && previous.currentProjectId !== selectedProjectId) {
 						webApi.unsubscribeProject(socket, previous.currentProjectId);
@@ -341,7 +352,7 @@ export function useWorkbenchSessionActions({
 						current.sessionId === sessionId ? current.pendingUserPrompts : (cached?.pendingUserPrompts ?? []),
 					queuedUserPrompts:
 						current.sessionId === sessionId ? current.queuedUserPrompts : (cached?.queuedUserPrompts ?? []),
-					statusText: cached ? "正在同步会话" : "正在打开会话",
+					statusText: cached ? "" : "正在打开会话",
 					currentOperation: operationForSessionSnapshot(current.operations, cached?.session),
 					liveCompaction: cached?.liveCompaction,
 					...(sessionChanged
@@ -365,16 +376,29 @@ export function useWorkbenchSessionActions({
 						: current);
 				if (socket && previous.sessionId && sessionChanged && !previousSubscription)
 					webApi.unsubscribeSession(socket, previous.sessionId);
-				if (previous.sessionId && sessionChanged && !hasActiveSessionWork(previous))
-					void webApi.release(previous.sessionId).catch(() => {});
-				if (sessionChanged && !projectChanged && restoreCachedSession(sessionId)) {
+				if (previous.sessionId && sessionChanged && !previousSubscription && !hasActiveSessionWork(previous))
+					releaseIdleSession(previous.sessionId);
+				if (projectChanged && previous.inspectorOpen) {
+					const projectReviewRefresh =
+						previous.inspectorMode === "git"
+							? loadGitStatusRef.current()
+							: previous.inspectorMode === "files"
+								? loadProjectTreeRef.current()
+								: Promise.resolve();
+					void projectReviewRefresh.catch((error) => showToast(errorMessage(error), "error"));
+				}
+				if (sessionChanged && restoreCachedSession(sessionId)) {
 					// 缓存里的 activity 与直播步骤可能已落后于运行端：切回后补一次快照复核。
 					// 快照确认会话已结束时再补读尾页，让残留的直播内容按落盘结果收口。
 					void loadSessionSnapshot(sessionId)
 						.then(() => {
 							if (stateRef.current.sessionId !== sessionId) return;
 							const snapshot = stateRef.current.session;
-							if (snapshot && !hasActiveSessionSnapshot(snapshot)) scheduleTranscriptRefresh(sessionId);
+							if (!snapshot || hasActiveSessionSnapshot(snapshot)) return;
+							if (cached?.liveTurnActive || (cached?.session && hasActiveSessionSnapshot(cached.session)) ||
+								snapshot.transcriptGeneration !== cached?.transcriptGeneration ||
+								snapshot.transcriptRevision !== cached?.transcriptRevision || snapshot.leafId !== cached?.session?.leafId)
+								scheduleTranscriptRefresh(sessionId);
 						})
 						.catch(() => {});
 					if (stateRef.current.inspectorMode === "tree")
@@ -390,15 +414,6 @@ export function useWorkbenchSessionActions({
 				const subagentsPromise = loadSubagents(sessionId);
 				void transcriptPromise?.catch(() => {});
 				void subagentsPromise.catch(() => {});
-				if (projectChanged && previous.inspectorOpen) {
-					const projectReviewRefresh =
-						previous.inspectorMode === "git"
-							? loadGitStatusRef.current()
-							: previous.inspectorMode === "files"
-								? loadProjectTreeRef.current()
-								: Promise.resolve();
-					void projectReviewRefresh.catch((error) => showToast(errorMessage(error), "error"));
-				}
 				try {
 					const controlled = await acquireSelectedSessionControl(sessionId, (current, controlled) => {
 						if (isOlderSessionSnapshot(current.session, controlled.snapshot))
@@ -542,14 +557,14 @@ export function useWorkbenchSessionActions({
 		],
 	);
 
-	const selectProject = useCallback(
-		async (projectId: string) => {
+	const beginProjectSelection = useCallback(
+		(projectId: string, newSessionDraft?: WorkbenchState["newSessionDraft"]) => {
 			flushPendingTextProgress();
 			const request = ++selectionRef.current;
 			const previous = stateRef.current;
 			const projectChanged = projectId !== previous.currentProjectId;
 			const socket = socketRef.current;
-			if (socket) {
+			if (socket && (projectChanged || !newSessionDraft)) {
 				if (previous.currentProjectId && previous.currentProjectId !== projectId) {
 					webApi.unsubscribeProject(socket, previous.currentProjectId);
 				}
@@ -578,15 +593,15 @@ export function useWorkbenchSessionActions({
 				if (socketRef.current) webApi.unsubscribeSession(socketRef.current, previous.sessionId);
 			}
 			if (previous.sessionId && !hasActiveSessionWork(previous)) {
-				void webApi.release(previous.sessionId).catch(() => {});
+				releaseIdleSession(previous.sessionId);
 			}
 			updateState((current) => ({
 				...current,
 				...projectInspectorStateForSelection(previous.currentProjectId, projectId),
 				currentProjectId: projectId,
-				fileTree: undefined,
-				fileTreeRootPath: undefined,
-				fileTreeCache: {},
+				newSessionDraft,
+				statusText: "",
+				...(!newSessionDraft || projectChanged ? { fileTree: undefined, fileTreeRootPath: undefined, fileTreeCache: {} } : {}),
 				sessionId: undefined,
 				loadingEarlier: false,
 				session: undefined,
@@ -614,16 +629,24 @@ export function useWorkbenchSessionActions({
 				lastOutputSpeed: undefined,
 				liveTools: {},
 				liveSteps: {},
-							liveTurnItems: [],
-							liveCompaction: undefined,
-							subagents: [],
-							subagentsLoading: false,
-							subagentsError: undefined,
-							selectedSubagentId: undefined,
-							subagentViews: {},
-							sessionTree: [],
+				liveTurnItems: [],
+				liveCompaction: undefined,
+				subagents: [],
+				subagentsLoading: false,
+				subagentsError: undefined,
+				selectedSubagentId: undefined,
+				subagentViews: {},
+				sessionTree: [],
 				sessionTreeLoading: false,
 			}));
+			return request;
+		},
+		[flushPendingTextProgress, updateState],
+	);
+
+	const selectProject = useCallback(
+		async (projectId: string) => {
+			const request = beginProjectSelection(projectId);
 			try {
 				await refreshProjectSessions(projectId);
 			} catch (error) {
@@ -634,7 +657,7 @@ export function useWorkbenchSessionActions({
 			if (stateRef.current.inspectorOpen && stateRef.current.inspectorMode === "git")
 				await loadGitStatusRef.current();
 		},
-		[flushPendingTextProgress, refreshProjectSessions, updateState, showToast],
+		[beginProjectSelection, refreshProjectSessions, updateState, showToast],
 	);
 
 	const loadEarlier = useCallback(async () => {
@@ -649,108 +672,97 @@ export function useWorkbenchSessionActions({
 		}
 	}, [loadTranscript, updateState]);
 
-	const createSession = useCallback(async (agentProfile?: Pick<SubagentConfig, "id" | "name" | "icon">) => {
-		const projectId = stateRef.current.currentProjectId;
+	const createSession = useCallback(async (
+		agentProfile?: Pick<SubagentConfig, "id" | "name" | "icon">,
+		projectId = stateRef.current.currentProjectId,
+	) => {
 		if (!projectId) return;
-		const selectionRequest = selectionRef.current;
-		const result = await webApi.createSession(projectId, agentProfile?.id);
-		if (selectionRef.current !== selectionRequest || stateRef.current.currentProjectId !== projectId) {
-			await webApi.release(result.session.id).catch(() => {});
-			return;
-		}
-		selectionRef.current++;
 		const previous = stateRef.current;
-		const previousSessionId = previous.sessionId;
-		if (previousSessionId && previousSessionId !== result.session.id) {
-			cacheSessionDetail(
-				sessionDetailCacheRef.current,
-				previousSessionId,
-				sessionDetailCacheFromState(previous),
-			);
-		}
-		const socket = socketRef.current;
-		if (socket && previousSessionId && previousSessionId !== result.session.id)
-			webApi.unsubscribeSession(socket, previousSessionId);
-		updateState((current) => ({
-			...current,
-			projects: current.projects.map((project) =>
-				project.id === projectId
-					? {
-							...project,
-							sessions: [
-								{
-									...result.session,
-									...(agentProfile
-										? {
-											profileId: agentProfile.id,
-											profileName: agentProfile.name,
-											...(agentProfile.icon ? { profileIcon: agentProfile.icon } : {}),
-										}
-										: {}),
-									firstMessage: "",
-									messageCount: 0,
-								},
-								...project.sessions.filter((session) => session.id !== result.session.id),
-							],
-						}
-					: project,
-			),
-			sessionId: result.session.id,
-			session: result.session,
-			sessionError: undefined,
-			lease: result.lease,
-			readOnly: false,
-			sessionReady: false,
-			pendingUserPrompts: [],
-			queuedUserPrompts: [],
-			transcript: [],
-			agentSteps: {},
-			transcriptPageLoaded: false,
-			transcriptLoading: false,
-			transcriptError: undefined,
-			transcriptGeneration: undefined,
-			transcriptRevision: undefined,
-			transcriptLeafId: undefined,
-			previousCursor: undefined,
-			hasMorePrevious: false,
-			loadingEarlier: false,
-			toolActivityEpoch: undefined,
-			toolActivityRevision: undefined,
-			currentOperation: undefined,
-			statusText: "",
-			liveTurnActive: false,
-			liveTurnStartRevision: undefined,
-			lastOutputSpeed: undefined,
-			liveTools: {},
-			liveTurnItems: [],
-			liveCompaction: undefined,
-		}));
-		const subscriptionResult = await subscribeSessionAndWait(result.session.id);
+		const draft = previous.newSessionDraft;
+		const sameDraft = draft && draft.projectId === projectId && draft.profileId === agentProfile?.id && !draft.sessionId;
+		if (sameDraft && !draft.failed) return draft.ready;
+		const startedAt = Date.now();
+		const key = sameDraft ? draft.key : createUuid();
+		const clientRequestId = sameDraft ? draft.retryRequestId ?? createUuid() : key;
+		let finish!: (id: string | undefined) => void;
+		const ready = new Promise<string | undefined>((resolve) => { finish = resolve; });
+		const pending = { key, projectId, profileId: agentProfile?.id, startedAt, ready, current: () => stateRef.current };
+		const selection = beginProjectSelection(projectId, pending);
+		recordBrowserDiagnostic("session.create.started", { projectId, selection });
+		let createdId: string | undefined;
 		try {
-			const ready = await completeSessionSubscription(result.session.id, subscriptionResult);
-			// 订阅就绪后主动补全快照、任务、记录和子会话，不依赖后续事件触发首次读取。
-			if (ready && subscriptionResult !== "gap") {
-				void Promise.all([
-					loadSessionSnapshot(result.session.id),
-					loadSessionOperations(result.session.id),
-					loadTranscript(result.session.id),
-					loadSubagents(result.session.id),
-				]).catch((error) => showToast(errorMessage(error), "error"));
+			const result = await webApi.createSession(projectId, agentProfile?.id, { deferActivation: !agentProfile, clientRequestId });
+			const sessionId = result.session.id;
+			if (selectionRef.current !== selection || stateRef.current.currentProjectId !== projectId) {
+				releaseIdleSession(sessionId);
+				return;
 			}
+			createdId = sessionId;
+			recordBrowserDiagnostic("session.create.record", { sessionId, selection, elapsedMs: Date.now() - startedAt });
+			updateState((current) => ({
+				...current,
+				projects: current.projects.map((project) =>
+					project.id === projectId
+						? {
+								...project,
+								sessions: [
+									{
+										...result.session,
+										...(agentProfile
+											? {
+												profileId: agentProfile.id,
+												profileName: agentProfile.name,
+												...(agentProfile.icon ? { profileIcon: agentProfile.icon } : {}),
+											}
+											: {}),
+										firstMessage: "",
+										messageCount: 0,
+									},
+									...project.sessions.filter((session) => session.id !== result.session.id),
+								],
+							}
+						: project,
+				),
+				sessionId,
+				newSessionDraft: { ...pending, sessionId },
+				session: result.session,
+				lease: result.lease,
+				transcriptPageLoaded: !agentProfile,
+				transcriptGeneration: result.session.transcriptGeneration,
+				transcriptRevision: result.session.transcriptRevision,
+				transcriptLeafId: result.session.leafId,
+			}));
+			const subscription = subscribeSessionAndWait(sessionId);
+			if (previous.currentProjectId !== projectId) {
+				const inspector = stateRef.current;
+				if (!inspector.projects.find((project) => project.id === projectId)?.sessionsLoaded)
+					void refreshProjectSessions(projectId).catch((error) => showToast(errorMessage(error), "error"));
+				if (inspector.inspectorOpen && inspector.inspectorMode === "files") void loadProjectTreeRef.current().catch(() => {});
+				if (inspector.inspectorOpen && inspector.inspectorMode === "git") void loadGitStatusRef.current().catch(() => {});
+			}
+			const outcome = await subscription;
+			if (selectionRef.current !== selection || !(await completeSessionSubscription(sessionId, outcome))) return;
+			if (agentProfile && outcome !== "gap") {
+				void Promise.all([loadSessionSnapshot(sessionId), loadSessionOperations(sessionId), loadTranscript(sessionId), loadSubagents(sessionId)])
+					.catch((error) => showToast(errorMessage(error), "error"));
+			}
+			return sessionId;
 		} catch (error) {
-			showToast(errorMessage(error), "error");
+			if (selectionRef.current !== selection) return;
+			if (!createdId) {
+				// A failed fetch may have lost the response to a committed create. Reuse its ID on retry.
+				const retryRequestId = error instanceof TypeError ? clientRequestId : undefined;
+				updateState((current) => ({ ...current, newSessionDraft: { ...pending, failed: true, retryRequestId } }));
+			}
+			throw error;
+		} finally {
+			const current = stateRef.current;
+			const usable = selectionRef.current === selection && current.sessionId === createdId && canSendPrompt(current);
+			finish(usable ? createdId : undefined);
+			recordBrowserDiagnostic("session.create.finished", { sessionId: createdId, selection, ready: usable, elapsedMs: Date.now() - startedAt });
 		}
-		return result.session.id;
-	}, [
-		completeSessionSubscription,
-		loadSessionOperations,
-		loadSessionSnapshot,
-		loadSubagents,
-		loadTranscript,
-		showToast,
-		subscribeSessionAndWait,
-		updateState,
-	]);
+	}, [beginProjectSelection, completeSessionSubscription, loadSessionOperations, loadSessionSnapshot, loadSubagents,
+		loadTranscript, refreshProjectSessions, showToast, subscribeSessionAndWait, updateState]);
 
 	const sendMessage = useCallback(
 		async (
@@ -1283,12 +1295,12 @@ export function useWorkbenchSessionActions({
 	);
 
 	const updateModel = useCallback(
-		async (provider: string, id: string) => {
+		async (provider: string, id: string, contextWindow?: number) => {
 			const sessionId = stateRef.current.sessionId;
 			if (!sessionId || !(await ensureSessionControl(sessionId))) return;
 			if (stateRef.current.sessionId !== sessionId) return;
 			try {
-				const result = await webApi.model(sessionId, provider, id);
+				const result = await webApi.model(sessionId, provider, id, contextWindow);
 				if (stateRef.current.sessionId !== sessionId) return;
 				updateState((next) => ({
 					...next,

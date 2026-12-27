@@ -78,7 +78,7 @@ import {
 } from "@earendil-works/pi-ai/utils/models-dev";
 import { getAgentDir } from "../config.ts";
 import { operationSignal, raceWithAbortSignal } from "../utils/abort.ts";
-import { AuthStorage as DefaultAuthStorage, FileAuthStorageBackend } from "./auth-storage.ts";
+import { AuthStorage as DefaultAuthStorage } from "./auth-storage.ts";
 import { PI_GOOGLE_AI_ULTRA_CLIENT } from "./client-identity.ts";
 import {
 	isNativeSteeringUnavailable,
@@ -239,7 +239,7 @@ export class ModelRuntime implements Models {
 		this.modelsPath = modelsPath;
 		this.modelNetworkEnabled = modelNetworkEnabled;
 		this.metadataStore = modelsPath
-			? new ModelMetadataStore(new FileAuthStorageBackend(join(dirname(modelsPath), "models-dev-cache.json")))
+			? new ModelMetadataStore(join(dirname(modelsPath), "models-dev-cache.json"))
 			: undefined;
 		this.defaultBuiltins = new Map(providers.map((provider) => [provider.id, provider]));
 		for (const [providerId, provider] of this.defaultBuiltins) this.builtins.set(providerId, provider);
@@ -519,6 +519,19 @@ export class ModelRuntime implements Models {
 
 	getImageAuth(providerId: string): Promise<AuthResult | undefined> {
 		return this.imageModels.getAuth(providerId);
+	}
+
+	getContextWindows(provider: string, id: string): number[] | undefined {
+		const config = this.config.getProvider(provider);
+		const model = config?.models?.find((entry) => entry.id === id && (!entry.type || entry.type === "chat"));
+		return (
+			config?.modelOverrides?.[id]?.contextWindows ??
+			(model && (!model.type || model.type === "chat") ? model.contextWindows : undefined)
+		);
+	}
+
+	getImageModelProfiles() {
+		return this.config.imageModelProfiles;
 	}
 
 	getImageModelProviders(): ModelsJsonImageModelProviders | undefined {

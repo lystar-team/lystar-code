@@ -21,6 +21,7 @@ import { getMutationQueueKey, withFileMutationQueues } from "./file-mutation-que
 import { findFile, readCandidates, resolveToCwd } from "./path-utils.ts";
 import { type EditRenderState, editRenderers } from "./renderers/edit.ts";
 import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
+import { holdFileWorkspace, sessionFilePath } from "./tool-workspace.ts";
 
 const editSchema = Type.Object(
 	{
@@ -229,7 +230,9 @@ export function createEditToolDefinition(
 		getExecutionKeys: async (args, ctx) => {
 			if (!args || typeof args !== "object") return [];
 			const path = (args as { path?: unknown }).path;
-			return typeof path === "string" ? [await getMutationQueueKey(resolveToCwd(path, ctx?.cwd || cwd))] : [];
+			if (typeof path !== "string") return [];
+			const target = sessionFilePath(resolveToCwd(path, ctx?.cwd || cwd), options?.operations ? undefined : ctx);
+			return [await getMutationQueueKey(target)];
 		},
 		constrainedSampling: { type: "json_schema", strict: "prefer" },
 		renderShell: "self",
@@ -247,7 +250,9 @@ export function createEditToolDefinition(
 				);
 			}
 			let path = input.path;
-			const candidates = readCandidates(path, ctx?.cwd ?? cwd);
+			const local = options?.operations ? undefined : ctx;
+			const candidates = readCandidates(path, ctx?.cwd ?? cwd, local);
+			const release = await holdFileWorkspace(candidates[0].absolutePath, local);
 			const startedAt = performance.now();
 			let rawContent = "";
 			let prepared: TextEditResult | undefined;
@@ -398,6 +403,8 @@ export function createEditToolDefinition(
 						},
 					},
 				);
+			} finally {
+				await release?.();
 			}
 		},
 		...editRenderers,

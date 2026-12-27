@@ -255,6 +255,14 @@ function makeSystemdUnit(spec: WebServiceSpec): string {
 		`WorkingDirectory=${spec.invocation.cwd.replaceAll("%", "%%")}`,
 		`ExecStart=${[spec.invocation.program, ...spec.invocation.args].map((value) => systemdEscape(value.replaceAll("$", "$$"))).join(" ")}`,
 		environment,
+		...(spec.kind === "frontend"
+			? []
+			: [
+					spec.kind === "runtime" ? "MemoryHigh=2G" : "MemoryHigh=768M",
+					spec.kind === "runtime" ? "MemoryMax=4G" : "MemoryMax=1G",
+					spec.kind === "runtime" ? "TasksMax=512" : "TasksMax=256",
+					"OOMPolicy=stop",
+				]),
 		"Restart=on-failure",
 		"RestartSec=2",
 		spec.kind === "gateway" ? "KillMode=process" : "KillMode=mixed",
@@ -466,7 +474,7 @@ export function getWebServiceStatus(spec: WebServiceSpec): WebServiceStatus {
 			serviceName,
 			installed,
 			running: active,
-			persistent: active && lingerEnabled,
+			persistent: active && lingerEnabled && run("systemctl", ["--user", "is-enabled", "--quiet", serviceName]).ok,
 			manager: installed ? "systemd-user" : "detached",
 			...(pid !== undefined ? { pid } : {}),
 			servicePath: path,
@@ -545,27 +553,39 @@ export function getWebServiceStatus(spec: WebServiceSpec): WebServiceStatus {
 	};
 }
 
-// 所有 Runtime 共用一个工具预算，防止多个会话各自未超限、合计却耗尽内存。
-const toolSlice = "lystartools.slice";
-const toolSliceUnit = [
-	"[Unit]",
-	"Description=LYStar development tools",
-	"",
-	"[Slice]",
-	"MemoryHigh=40%",
-	"MemoryMax=50%",
-	"CPUWeight=50",
-	"",
-].join("\n");
+// Separate new slices so reloading units never lowers the limit of an occupied legacy slice.
+function toolSliceUnit(description: string, high: string, max: string): string {
+	return [
+		"[Unit]",
+		`Description=${description}`,
+		"",
+		"[Slice]",
+		`MemoryHigh=${high}`,
+		`MemoryMax=${max}`,
+		"TasksMax=1024",
+		"CPUQuota=400%",
+		"IOWeight=50",
+		"CPUWeight=50",
+		"",
+	].join("\n");
+}
+
+const toolSlices = new Map([
+	["lystarjobs.slice", toolSliceUnit("LYStar foreground jobs", "4G", "6G")],
+	["lystardaemons.slice", toolSliceUnit("LYStar development services", "6G", "8G")],
+]);
 
 function installLinux(spec: WebServiceSpec): void {
 	const unitPath = systemdUnitPath(spec);
-	if (spec.kind === "runtime") writeAtomic(join(dirname(unitPath), toolSlice), toolSliceUnit);
+	if (spec.kind === "runtime") {
+		for (const [name, contents] of toolSlices) writeAtomic(join(dirname(unitPath), name), contents);
+	}
 	writeAtomic(unitPath, makeSystemdUnit(spec));
 	const reload = run("systemctl", ["--user", "daemon-reload"]);
 	if (!reload.ok) throw new Error(`无法刷新 systemd 用户服务：${reload.stderr || reload.stdout}`);
-	const enable = run("systemctl", ["--user", "enable", webServiceUnitName(spec.kind, spec.profile)]);
-	if (!enable.ok) throw new Error(`无法启用 systemd 用户服务：${enable.stderr || enable.stdout}`);
+	const startup = spec.profile === "development" ? "disable" : "enable";
+	const enable = run("systemctl", ["--user", startup, webServiceUnitName(spec.kind, spec.profile)]);
+	if (!enable.ok) throw new Error(`无法设置 systemd 用户服务启动方式：${enable.stderr || enable.stdout}`);
 	const restart = run("systemctl", ["--user", "restart", webServiceUnitName(spec.kind, spec.profile)]);
 	if (!restart.ok) throw new Error(`无法启动 systemd 用户服务：${restart.stderr || restart.stdout}`);
 }
@@ -860,9 +880,13 @@ export function removeWebService(spec: WebServiceSpec): void {
 			const remaining = readdirSync(dirname(unitPath)).some((name) =>
 				/^lystar-web-runtime(?:-.*)?\.service$/.test(name),
 			);
-			const slicePath = join(dirname(unitPath), toolSlice);
-			if (!remaining && existsSync(slicePath) && readFileSync(slicePath, "utf8") === toolSliceUnit)
-				rmSync(slicePath, { force: true });
+			if (!remaining) {
+				for (const [name, contents] of toolSlices) {
+					const slicePath = join(dirname(unitPath), name);
+					if (existsSync(slicePath) && readFileSync(slicePath, "utf8") === contents)
+						rmSync(slicePath, { force: true });
+				}
+			}
 		}
 		run("systemctl", ["--user", "daemon-reload"]);
 		removed();

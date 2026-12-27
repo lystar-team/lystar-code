@@ -1,6 +1,8 @@
 import { constants, lstatSync } from "node:fs";
 import { access, lstat } from "node:fs/promises";
 import { normalizePath, resolvePath } from "../../utils/paths.ts";
+import type { ExtensionContext } from "../extensions/types.ts";
+import { sessionFilePath } from "./tool-workspace.ts";
 
 export async function pathExists(filePath: string): Promise<boolean> {
 	try {
@@ -39,10 +41,10 @@ export interface PathCandidate {
  * U+3000 or U+00A0 is found as written; a model that typed a plain space where the name has U+202F, or the reverse,
  * still finds the file.
  */
-export function readCandidates(filePath: string, cwd: string): PathCandidate[] {
+export function readCandidates(filePath: string, cwd: string, ctx?: ExtensionContext): PathCandidate[] {
 	const candidates = new Map<string, PathCandidate>();
 	for (const spelling of spellings(filePath)) {
-		const absolutePath = resolveToCwd(spelling, cwd);
+		const absolutePath = sessionFilePath(resolveToCwd(spelling, cwd), ctx);
 		if (!candidates.has(absolutePath)) candidates.set(absolutePath, { spelling, absolutePath });
 	}
 	return [...candidates.values()];

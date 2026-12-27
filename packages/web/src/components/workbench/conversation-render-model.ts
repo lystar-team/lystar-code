@@ -1,4 +1,5 @@
 import { type AgentStep, INTERACTIVE_UI_TOOL_NAMES } from "@lystar/code-web-protocol";
+import { toCodemodeToolViewModel } from "../../adapters/codemode-tool-view-model.ts";
 import { toLiveToolViewModel } from "../../adapters/live-tool-view-model.ts";
 import { toSessionItemViewModel } from "../../adapters/session-view-model";
 import { formatElapsedDuration } from "./conversation-format";
@@ -105,6 +106,7 @@ export type ConversationContentRenderItem =
 	| ExtensionEntryGroupRenderItem
 	| HookActivityGroupRenderItem;
 type WorkProcessRenderItem = {
+	durationLabel?: string;
 	kind: "work-process";
 	key: string;
 	items: ConversationContentRenderItem[];
@@ -390,6 +392,7 @@ export function buildPersistedRenderItems(
 			continue;
 		}
 		appendPersistedStepAnchor(item.entryId ? stepIdByEntryId.get(item.entryId) : undefined, item.renderId);
+		if (item.view?.type === "extension_entry" && item.view.customType === "codemode-store" && !item.view.notification && !item.view.input) continue;
 		const viewModel = toSessionItemViewModel(item, toolIndex.statuses);
 		if (viewModel.kind === "reasoning") {
 			flushBatch();
@@ -814,6 +817,7 @@ function markCompletedTurnResult(
 	if (processItems.length) {
 		completedItems.push({
 			kind: "work-process",
+			durationLabel,
 			key: `work-process:${completedFinalMessage.key}:0`,
 			items: processItems.map((entry) =>
 				entry.kind === "tool-stack" ? { ...entry, collapseForResult: true } : entry,
@@ -879,6 +883,50 @@ export function preserveConversationToolStackKeys(
 		entry.kind === "live-elapsed" || entry.kind === "result-boundary" ? entry : content(entry));
 }
 
+// 同一调用可能出现在直播、首次执行和后续等待的快照中。保留首次位置，使用最后一次的结果。
+function visibleToolCalls(items: ConversationContentRenderItem[]): ConversationContentRenderItem[] {
+	let hasWrapper = false;
+	const nested = new Map<string, ToolBatchTool>();
+	for (const item of items) {
+		for (const entry of item.kind === "agent-step" ? item.items : [item]) {
+			if (entry.kind !== "tool-stack") continue;
+			for (const batch of entry.batches) for (const tool of batch.tools) {
+				if (tool.name !== "codemode" && tool.name !== "codemode_wait" && tool.name !== "codemode-store") continue;
+				hasWrapper = true;
+				for (const call of tool.codemode?.calls ?? []) nested.set(call.id, toCodemodeToolViewModel(call));
+			}
+		}
+	}
+	if (!hasWrapper) return items;
+	const emitted = new Set<string>();
+	const expand = (tool: ToolBatchTool): ToolBatchTool[] => {
+		if (tool.name === "codemode-store") return [];
+		if (tool.name !== "codemode" && tool.name !== "codemode_wait") return nested.has(tool.id) ? [] : [tool];
+		const tools: ToolBatchTool[] = [];
+		for (const call of tool.codemode?.calls ?? []) {
+			if (call.name === "codemode-store" || emitted.has(call.id)) continue;
+			emitted.add(call.id);
+			tools.push(nested.get(call.id)!);
+		}
+		if (tool.images?.length || (tool.state === "output-error" && !tools.some((child) => child.state === "output-error"))) {
+			tools.push({ ...tool, name: "处理结果", summary: "", codemode: undefined });
+		}
+		return tools;
+	};
+	const stack = (entry: TranscriptToolStackRenderItem): TranscriptToolStackRenderItem[] => {
+		const batches = entry.batches.flatMap((batch) => {
+			const tools = batch.tools.flatMap(expand);
+			return tools.length ? [{ ...batch, tools }] : [];
+		});
+		return batches.length ? [{ ...entry, batches }] : [];
+	};
+	return items.flatMap<ConversationContentRenderItem>((item) => {
+		if (item.kind === "tool-stack") return stack(item);
+		if (item.kind !== "agent-step") return [item];
+		return [{ ...item, items: item.items.flatMap<AgentStepChildRenderItem>((child) => child.kind === "tool-stack" ? stack(child) : [child]) }];
+	});
+}
+
 export function buildConversationRenderItems(
 	persistedItems: ConversationContentRenderItem[],
 	liveItems: readonly LiveTurnItem[],
@@ -919,5 +967,5 @@ export function buildConversationRenderItems(
 			break;
 		}
 	}
-	return markCompletedTurnResults(withLive, responseActive, runtimeClock, settledOutcome);
+	return markCompletedTurnResults(visibleToolCalls(withLive), responseActive, runtimeClock, settledOutcome);
 }

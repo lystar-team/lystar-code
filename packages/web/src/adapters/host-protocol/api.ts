@@ -598,13 +598,15 @@ export class WebApi {
 	async createSession(
 		projectId: string,
 		profileId?: string,
-		options: { roomAgent?: boolean; suppressInfoNotifications?: boolean } = {},
+		options: { roomAgent?: boolean; suppressInfoNotifications?: boolean; deferActivation?: boolean; clientRequestId?: string } = {},
 	): Promise<{ session: WebSessionSnapshot; lease: WebLease }> {
 		return this.request<{ session: WebSessionSnapshot; lease: WebLease }>("/api/sessions", {
 			method: "POST",
 			body: JSON.stringify({
 				projectId,
 				...(profileId ? { profileId } : {}),
+				...(options.deferActivation ? { deferActivation: true } : {}),
+				...(options.clientRequestId ? { clientRequestId: options.clientRequestId } : {}),
 				...(options.roomAgent ? { roomAgent: true } : {}),
 				...(options.suppressInfoNotifications ? { suppressInfoNotifications: true } : {}),
 			}),
@@ -817,10 +819,10 @@ export class WebApi {
 		});
 	}
 
-	async model(sessionId: string, provider: string, id: string): Promise<{ session: WebSessionSnapshot }> {
+	async model(sessionId: string, provider: string, id: string, contextWindow?: number): Promise<{ session: WebSessionSnapshot }> {
 		return this.request<{ session: WebSessionSnapshot }>(`/api/sessions/${encodeURIComponent(sessionId)}/model`, {
 			method: "POST",
-			body: JSON.stringify({ model: { provider, id }, clientRequestId: createUuid() }),
+			body: JSON.stringify({ model: { provider, id, contextWindow }, clientRequestId: createUuid() }),
 		});
 	}
 
@@ -909,10 +911,11 @@ export class WebApi {
 
 	async imageModelProviders(
 		providers: Record<string, string>,
+		profiles?: NonNullable<ModelsResponse["imageModelProviders"]>["profiles"],
 	): Promise<{ imageModelProviders: NonNullable<ModelsResponse["imageModelProviders"]> }> {
 		return this.request<{ imageModelProviders: NonNullable<ModelsResponse["imageModelProviders"]> }>("/api/image-model", {
 			method: "POST",
-			body: JSON.stringify({ providers, clientRequestId: createUuid() }),
+			body: JSON.stringify({ providers, profiles, clientRequestId: createUuid() }),
 		});
 	}
 
@@ -932,6 +935,7 @@ export class WebApi {
 			>;
 			resetOverride?: boolean;
 			input: ("text" | "image")[];
+			contextWindows?: number[];
 			contextWindow?: number;
 			maxTokens?: number;
 		},

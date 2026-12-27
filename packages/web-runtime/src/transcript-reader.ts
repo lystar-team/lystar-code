@@ -271,6 +271,11 @@ export class TranscriptReader {
 		}
 	}
 
+	clearSearchCache(): void {
+		this.searchIndexes.clear();
+		this.searchCacheBytes = 0;
+	}
+
 	async read(
 		sessionPath: string,
 		options: SessionTranscriptOptions,

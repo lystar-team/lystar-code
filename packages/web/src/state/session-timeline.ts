@@ -6,6 +6,17 @@ function terminal(status: AgentStep["status"]): boolean {
 	return status !== "running";
 }
 
+// Running snapshots normally extend a prefix. Keep the existing arrays when the
+// same associations arrive via both progress and transcript events.
+function mergeIds(current: string[], incoming: string[]): string[] {
+	if (current === incoming) return current;
+	const common = Math.min(current.length, incoming.length);
+	for (let i = 0; i < common; i++) {
+		if (current[i] !== incoming[i]) return [...new Set([...current, ...incoming])];
+	}
+	return incoming.length > current.length ? incoming : current;
+}
+
 function mergeStep(current: AgentStep | undefined, incoming: AgentStep): AgentStep {
 	if (!current) return incoming;
 	const currentEndedAt = current.endedAt ?? current.startedAt;
@@ -18,10 +29,8 @@ function mergeStep(current: AgentStep | undefined, incoming: AgentStep): AgentSt
 				: current;
 	return {
 		...preferred,
-		toolCallIds: [...new Set([...current.toolCallIds, ...incoming.toolCallIds])],
-		messageEntryIds: [
-			...new Set([...(current.messageEntryIds ?? []), ...(incoming.messageEntryIds ?? [])]),
-		],
+		toolCallIds: mergeIds(current.toolCallIds, incoming.toolCallIds),
+		messageEntryIds: mergeIds(current.messageEntryIds ?? [], incoming.messageEntryIds ?? []),
 	};
 }
 

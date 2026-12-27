@@ -163,6 +163,24 @@
                         "default": false,
                         "description": "Whether the model supports thinking."
                       },
+                      "fastModeSupported": {
+                        "type": "boolean"
+                      },
+                      "nativeSteering": {
+                        "anyOf": [
+                          {
+                            "enum": [
+                              "auto",
+                              "off",
+                              "on"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "const": "inherit"
+                          }
+                        ]
+                      },
                       "thinkingLevelMap": {
                         "$ref": "#/$defs/ThinkingLevelMap",
                         "description": "Provider value sent for each thinking level. A string is sent to the provider; null hides the level. Levels left out use the provider's default value for off through high; xhigh and max are opt-in and only offered when mapped to a string."
@@ -170,6 +188,14 @@
                       "promptCache": {
                         "$ref": "#/$defs/ModelPromptCache",
                         "description": "Best-effort prompt cache lifetime in seconds for the short and long retention tiers. Pi warms only tiers with a known lifetime."
+                      },
+                      "contextWindows": {
+                        "type": "array",
+                        "items": {
+                          "type": "integer",
+                          "minimum": 1
+                        },
+                        "uniqueItems": true
                       },
                       "contextWindow": {
                         "type": "number",
@@ -230,6 +256,12 @@
                             }
                           },
                           "max": {
+                            "type": "object",
+                            "patternProperties": {
+                              "^.*$": {}
+                            }
+                          },
+                          "ultra": {
                             "type": "object",
                             "patternProperties": {
                               "^.*$": {}
@@ -540,6 +572,14 @@
                       "$ref": "#/$defs/ModelPromptCache",
                       "description": "Best-effort prompt cache lifetime in seconds for the short and long retention tiers. Pi warms only tiers with a known lifetime."
                     },
+                    "contextWindows": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "uniqueItems": true
+                    },
                     "contextWindow": {
                       "type": "number",
                       "exclusiveMinimum": 0,
@@ -626,6 +666,20 @@
                     }
                   }
                 }
+              }
+            },
+            "disabledModels": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "syncedModels": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
               }
             },
             "imageModelOverrides": {
@@ -875,6 +929,32 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "imageModelProfiles": {
+      "type": "object",
+      "properties": {
+        "fast": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "standard": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "precision": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
           }
         }
       }

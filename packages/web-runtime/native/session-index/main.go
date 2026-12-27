@@ -713,6 +713,8 @@ func run() error {
 	var jobs sync.WaitGroup
 	var readsMu sync.Mutex
 	reads := make(map[int64]context.CancelFunc)
+	// Bound large page allocations across clients. Never block the decoder: cancel must bypass the queue.
+	historySlot := make(chan struct{}, 1)
 	defer jobs.Wait()
 	for {
 		var message request
@@ -749,7 +751,19 @@ func run() error {
 					readsMu.Unlock()
 				}()
 			}
-			result, err := index.handle(ctx, message)
+			var result *commandResult
+			var err error
+			if message.Command == "history" {
+				select {
+				case historySlot <- struct{}{}:
+					defer func() { <-historySlot }()
+				case <-ctx.Done():
+					err = ctx.Err()
+				}
+			}
+			if err == nil {
+				result, err = index.handle(ctx, message)
+			}
 			reply := response{ID: message.ID}
 			if result != nil {
 				reply.Result, reply.Transcript = result.data, result.transcript

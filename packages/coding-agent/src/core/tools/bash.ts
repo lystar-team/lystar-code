@@ -22,7 +22,9 @@ import type { ExtensionContext, ToolDefinition, ToolRenderResultOptions } from "
 import { OutputAccumulator, type OutputSnapshot } from "./output-accumulator.ts";
 import { getTextOutput, invalidArgText, str } from "./render-utils.ts";
 import { BASH_UPDATE_THROTTLE_MS, createShellRenderers } from "./renderers/bash.ts";
+import { prepareShellResources, stopToolUnit } from "./shell-resources.ts";
 import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
+import { systemdTools } from "./tool-workspace.ts";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize, type TruncationResult } from "./truncate.ts";
 
 const MAX_TIMEOUT_MS = 2_147_483_647;
@@ -43,19 +45,14 @@ function resolveTimeoutMs(timeout: number | undefined): number | undefined {
 	return timeoutMs;
 }
 
-// A detached process group still inherits the Runtime cgroup. Move the command before it can fork.
-const systemdTools =
-	process.platform === "linux" &&
-	process.env.LYSTAR_WEB_SERVICE_CHILD === "1" &&
-	process.env.INVOCATION_ID !== undefined &&
-	existsSync("/run/systemd/system") &&
-	existsSync("/usr/bin/systemd-run");
 const toolUnitArgs = [
 	"--user",
 	"--collect",
-	"--slice=lystartools.slice",
-	"--property=MemoryHigh=15%",
-	"--property=MemoryMax=25%",
+	"--property=MemoryHigh=3G",
+	"--property=MemoryMax=4G",
+	"--property=TasksMax=512",
+	"--property=CPUQuota=400%",
+	"--property=IOWeight=50",
 	"--property=CPUWeight=50",
 ];
 
@@ -170,97 +167,131 @@ export function createLocalShellOperations(
 			const shellArgs = transport === "argv" ? [...shellConfig.args, command] : shellConfig.args;
 			const unit = background ? `lystar-dev-${randomUUID()}.service` : undefined;
 			if (unit && (!systemdTools || transport !== "argv")) throw new Error("当前执行环境不支持独立后台服务");
-			const unitArgs = unit
-				? [
-						...toolUnitArgs,
-						"--service-type=exec",
-						"--expand-environment=no",
-						`--unit=${unit}`,
-						`--working-directory=${cwd}`,
-						`--description=LYStar ${shellEnv.PI_SESSION_ID ?? ""} ${cwd}`,
-						...["PATH", "PI_SESSION_ID", "PI_SESSION_FILE"]
-							.filter((key) => shellEnv[key] !== undefined)
-							.map((key) => `--setenv=${key}`),
-					]
-				: [...toolUnitArgs, "--scope", "--quiet"];
-			const child = spawn(
-				systemdTools ? "/usr/bin/systemd-run" : shellConfig.shell,
-				systemdTools ? [...unitArgs, "--", shellConfig.shell, ...shellArgs] : shellArgs,
-				{
-					cwd,
-					detached: process.platform !== "win32",
-					env: transport === "env" ? { ...shellEnv, [SHELL_COMMAND_ENV_VAR]: command } : shellEnv,
-					stdio: [commandFromStdin ? "pipe" : "ignore", "pipe", "pipe"],
-					windowsHide: true,
-				},
-			);
-			// The shell runs once spawn() returns: its run time and the deadline count from here, not from after the
-			// setup below, and not the work of spawn() itself.
-			const startedAt = performance.now();
-			if (commandFromStdin) {
-				child.stdin?.on("error", () => {});
-				child.stdin?.end(command);
-			}
-			if (child.pid) trackDetachedChildPid(child.pid);
-			let shellExitedAfterMs: number | undefined;
-			child.once("exit", () => {
-				shellExitedAfterMs = performance.now() - startedAt;
-			});
-			let timedOut = false;
-			let exitedBeforeDeadlineAfterMs: number | undefined;
-			let timeoutHandle: NodeJS.Timeout | undefined;
-			const onAbort = () => {
-				if (child.pid) killProcessTree(child.pid);
-			};
-
+			const scope = systemdTools && !unit ? `lystar-task-${randomUUID()}.scope` : undefined;
+			const managedUnit = unit ?? scope;
+			const resources = managedUnit
+				? await prepareShellResources(command, cwd, shellEnv, managedUnit, signal)
+				: undefined;
+			let stopping: Promise<boolean> | undefined;
+			let serviceStarted = false;
 			try {
-				// Set timeout if provided.
-				if (timeoutMs !== undefined) {
-					timeoutHandle = setTimeout(
-						() => {
-							timedOut = true;
-							exitedBeforeDeadlineAfterMs = shellExitedAfterMs;
-							// Also when the shell already exited: on Unix the group kill still reaches background
-							// processes holding the pipes. Windows cannot find them once the shell pid is gone.
-							if (child.pid) killProcessTree(child.pid);
-						},
-						timeoutMs - (performance.now() - startedAt),
-					);
+				if (signal?.aborted) throw new Error("aborted");
+
+				const unitArgs = unit
+					? [
+							...toolUnitArgs,
+							"--slice=lystardaemons.slice",
+							"--property=KillMode=control-group",
+							"--service-type=exec",
+							"--expand-environment=no",
+							`--unit=${unit}`,
+							`--working-directory=${cwd}`,
+							`--description=LYStar ${shellEnv.PI_SESSION_ID ?? ""} ${cwd}`,
+							...["PATH", "PI_SESSION_ID", "PI_SESSION_FILE", "TMPDIR", "TEMP", "TMP"]
+								.filter((key) => shellEnv[key] !== undefined)
+								.map((key) => `--setenv=${key}`),
+						]
+					: scope
+						? [...toolUnitArgs, "--slice=lystarjobs.slice", "--scope", "--quiet", `--unit=${scope}`]
+						: [];
+				const child = spawn(
+					systemdTools ? "/usr/bin/systemd-run" : shellConfig.shell,
+					systemdTools
+						? [...unitArgs, "--", ...(resources?.prefix ?? []), shellConfig.shell, ...shellArgs]
+						: shellArgs,
+					{
+						cwd,
+						detached: process.platform !== "win32",
+						env: transport === "env" ? { ...shellEnv, [SHELL_COMMAND_ENV_VAR]: command } : shellEnv,
+						stdio: [commandFromStdin ? "pipe" : "ignore", "pipe", "pipe"],
+						windowsHide: true,
+					},
+				);
+				// The shell runs once spawn() returns: its run time and the deadline count from here, not from after the
+				// setup below, and not the work of spawn() itself.
+				const startedAt = performance.now();
+				if (commandFromStdin) {
+					child.stdin?.on("error", () => {});
+					child.stdin?.end(command);
 				}
-				// Stream stdout and stderr.
-				child.stdout?.on("data", onData);
-				child.stderr?.on("data", onData);
-				// Handle abort signal by killing the entire process tree.
-				if (signal) {
-					if (signal.aborted) onAbort();
-					else signal.addEventListener("abort", onAbort, { once: true });
+				if (child.pid) trackDetachedChildPid(child.pid);
+				let shellExitedAfterMs: number | undefined;
+				child.once("exit", () => {
+					shellExitedAfterMs = performance.now() - startedAt;
+				});
+				let timedOut = false;
+				let resourceError: string | undefined;
+				let exitedBeforeDeadlineAfterMs: number | undefined;
+				let timeoutHandle: NodeJS.Timeout | undefined;
+				const onAbort = () => {
+					if (child.pid) killProcessTree(child.pid);
+					// Children can detach from the shell process group but remain in its dedicated scope.
+					if (managedUnit) stopping ??= stopToolUnit(managedUnit);
+				};
+
+				try {
+					resources?.watch((message) => {
+						if (child.exitCode !== null || child.signalCode !== null || resourceError) return;
+						resourceError = message;
+						onAbort();
+					});
+					// Set timeout if provided.
+					if (timeoutMs !== undefined) {
+						timeoutHandle = setTimeout(
+							() => {
+								timedOut = true;
+								exitedBeforeDeadlineAfterMs = shellExitedAfterMs;
+								// Also when the shell already exited: on Unix the group kill still reaches background
+								// processes holding the pipes. Windows cannot find them once the shell pid is gone.
+								onAbort();
+							},
+							timeoutMs - (performance.now() - startedAt),
+						);
+					}
+					// Stream stdout and stderr.
+					child.stdout?.on("data", onData);
+					child.stderr?.on("data", onData);
+					// Handle abort signal by killing the entire process tree.
+					if (signal) {
+						if (signal.aborted) onAbort();
+						else signal.addEventListener("abort", onAbort, { once: true });
+					}
+					// Handle shell spawn errors and wait for the process to terminate without hanging
+					// on inherited stdio handles held by detached descendants.
+					const exitCode = await waitForChildProcess(child);
+					if (resourceError) throw new Error(resourceError);
+					if (signal?.aborted) {
+						throw new Error("aborted");
+					}
+					// A signal-killed shell has no exit code. Use the standard shell convention so
+					// callers do not mistake the termination for a successful command.
+					const signalCode = child.signalCode;
+					const resolvedExitCode = exitCode ?? (signalCode ? 128 + (osConstants.signals[signalCode] ?? 0) : 1);
+					if (timedOut) {
+						throw new ShellTimeoutError(
+							timeout,
+							exitedBeforeDeadlineAfterMs !== undefined
+								? {
+										exitCode: resolvedExitCode,
+										afterSeconds: Math.round(exitedBeforeDeadlineAfterMs / 100) / 10,
+									}
+								: undefined,
+						);
+					}
+					if (unit && resolvedExitCode === 0) {
+						serviceStarted = true;
+						onData(Buffer.from(`\n${unit}\nsystemctl --user status ${unit}\njournalctl --user -u ${unit}\n`));
+					}
+					return { exitCode: resolvedExitCode };
+				} finally {
+					if (child.pid) untrackDetachedChildPid(child.pid);
+					if (timeoutHandle) clearTimeout(timeoutHandle);
+					if (signal) signal.removeEventListener("abort", onAbort);
 				}
-				// Handle shell spawn errors and wait for the process to terminate without hanging
-				// on inherited stdio handles held by detached descendants.
-				const exitCode = await waitForChildProcess(child);
-				if (signal?.aborted) {
-					throw new Error("aborted");
-				}
-				// A signal-killed shell has no exit code. Use the standard shell convention so
-				// callers do not mistake the termination for a successful command.
-				const signalCode = child.signalCode;
-				const resolvedExitCode = exitCode ?? (signalCode ? 128 + (osConstants.signals[signalCode] ?? 0) : 1);
-				if (timedOut) {
-					throw new ShellTimeoutError(
-						timeout,
-						exitedBeforeDeadlineAfterMs !== undefined
-							? { exitCode: resolvedExitCode, afterSeconds: Math.round(exitedBeforeDeadlineAfterMs / 100) / 10 }
-							: undefined,
-					);
-				}
-				if (unit && resolvedExitCode === 0) {
-					onData(Buffer.from(`\n${unit}\nsystemctl --user status ${unit}\njournalctl --user -u ${unit}\n`));
-				}
-				return { exitCode: resolvedExitCode };
 			} finally {
-				if (child.pid) untrackDetachedChildPid(child.pid);
-				if (timeoutHandle) clearTimeout(timeoutHandle);
-				if (signal) signal.removeEventListener("abort", onAbort);
+				if (stopping) await stopping;
+				const stopped = !managedUnit || (!serviceStarted && (await stopToolUnit(managedUnit)));
+				await resources?.close(stopped).catch((error: unknown) => console.error("清理工具工作目录失败", error));
 			}
 		},
 	};
@@ -446,7 +477,9 @@ export function createShellToolDefinition(
 		label: config.label,
 		description:
 			`Execute a ${config.shellName} command in the current working directory. Returns stdout and stderr. Output is truncated to last ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first). If truncated, full output is saved to a temp file. Optionally provide a timeout in seconds.` +
-			(systemdTools && !options?.operations ? " Use background=true for long-running development servers." : ""),
+			(systemdTools && !options?.operations
+				? " Use $TMPDIR for scratch and project paths for durable files or files shared with background services. Use background=true for long-running development servers."
+				: ""),
 		promptSnippet: config.promptSnippet,
 		promptGuidelines: exposeSessionEnvironment && config.promptGuidelines ? [...config.promptGuidelines] : undefined,
 		parameters: systemdTools && !options?.operations ? managedBashSchema : bashSchema,

@@ -2,6 +2,7 @@ import { ArrowUp, ArrowUpToLine, Clock3, LoaderCircle, Pencil, Plus, Square, Tra
 import { gsap } from "gsap";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { webApi } from "../../adapters/host-protocol/api";
+import { recordBrowserDiagnostic } from "../../lib/browser-diagnostics";
 import { runGsapMotion } from "../../lib/gsap-motion";
 import { type CommandDialogRequest, executeComposerCommand, resolveComposerCommand } from "../../state/composer-commands";
 import { canSendPrompt, hasActiveSessionWork } from "../../state/chat-lifecycle";
@@ -134,6 +135,7 @@ export function composerStateEqual(previous: WorkbenchState, next: WorkbenchStat
 		previous.readOnly === next.readOnly &&
 		previous.session === next.session &&
 		previous.sessionId === next.sessionId &&
+		previous.newSessionDraft === next.newSessionDraft &&
 		previous.sessionReady === next.sessionReady &&
 		previous.sessionError === next.sessionError &&
 		previous.transcriptError === next.transcriptError &&
@@ -193,8 +195,8 @@ export const Composer = memo(function Composer({
 	const draftBySessionRef = useRef(new Map<string, string>());
 	const promptAnimationScopeRef = useRef<HTMLDivElement>(null);
 	const promptAnimationCleanupRef = useRef<(() => void) | undefined>(undefined);
-	const sessionIdRef = useRef(state.sessionId);
-	sessionIdRef.current = state.sessionId;
+	const latestState = useRef(state);
+	latestState.current = state;
 	const playPromptSubmitFeedback = useCallback((submitMode: "prompt" | "steer") => {
 		const scope = promptAnimationScopeRef.current;
 		if (!scope) return;
@@ -235,15 +237,47 @@ export const Composer = memo(function Composer({
 			promptAnimationCleanupRef.current?.();
 		};
 	}, []);
-	const inputSessionId = state.sessionId;
-	const inputScopeKey = roomMode ? (roomId ? `room:${roomId}` : undefined) : inputSessionId ? `session:${inputSessionId}` : undefined;
+	const draft = !roomMode && !inline ? state.newSessionDraft : undefined;
+	const inputScopeKey = roomMode ? (roomId ? `room:${roomId}` : undefined)
+		: draft ? `draft:${draft.key}` : state.sessionId ? `session:${state.sessionId}` : undefined;
+	const currentScope = useRef(inputScopeKey);
+	currentScope.current = inputScopeKey;
+	const warmed = useRef<string | undefined>(undefined);
+	const draftKey = draft?.key;
+	const startedAt = draft?.startedAt;
+	useLayoutEffect(() => {
+		if (!draftKey || !startedAt) return;
+		const input = promptAnimationScopeRef.current?.querySelector<HTMLTextAreaElement>("textarea");
+		if (!input || input.disabled) return;
+		input.focus({ preventScroll: true });
+		recordBrowserDiagnostic("session.create.input", { elapsedMs: Date.now() - startedAt });
+	}, [draftKey, startedAt]);
+	useLayoutEffect(() => {
+		if (!draft?.sessionId || !inputScopeKey) return;
+		const drafts = draftBySessionRef.current;
+		const value = drafts.get(inputScopeKey);
+		if (value) drafts.set("session:" + draft.sessionId, value);
+		drafts.delete(inputScopeKey);
+	}, [draft?.sessionId, inputScopeKey]);
 	const handleInputChange = useCallback(
 		(value: string) => {
 			if (!inputScopeKey || activeEditRequest) return;
-			if (value) draftBySessionRef.current.set(inputScopeKey, value);
-			else draftBySessionRef.current.delete(inputScopeKey);
+			const key = draft?.sessionId ? "session:" + draft.sessionId : inputScopeKey;
+			if (value) draftBySessionRef.current.set(key, value);
+			else draftBySessionRef.current.delete(key);
+			if (!value || !draft || draft.failed || draft.profileId || warmed.current === draft.key) return;
+			warmed.current = draft.key;
+			void draft.ready.then(async (id) => {
+				if (!id || currentScope.current !== inputScopeKey) return;
+				const start = Date.now();
+				// Session info requires an active runtime but never sends a model request.
+				await webApi.sessionUsage(id);
+				recordBrowserDiagnostic("session.create.warm", { sessionId: id, elapsedMs: Date.now() - start });
+			}).catch(() => {
+				// Warmup is optional. Retry on submit, not on every keystroke under memory pressure.
+			});
 		},
-		[activeEditRequest, inputScopeKey],
+		[activeEditRequest, inputScopeKey, draft],
 	);
 	const initialInput = activeEditRequest
 		? activeEditRequest.text
@@ -272,6 +306,9 @@ export const Composer = memo(function Composer({
 		if (!open) setModelSearch("");
 	}, []);
 	const disabled = externallyDisabled || (roomMode ? !canSendPrompt(state) || roomSending : !canSendPrompt(state));
+	const drafting = !roomMode && !inline && !externallyDisabled && (draft || state.sessionId) && state.connected &&
+		!state.sessionReady && !state.sessionError && !state.transcriptError && !state.subagentsError;
+	const canQueueFirst = Boolean(draft && drafting && !draft.failed && !state.readOnly);
 	const acquiringSessionControl = Boolean(state.sessionId && (state.pendingSessionControls?.[state.sessionId] ?? 0) > 0);
 	const stopping = !roomMode && !disabled && hasActiveSessionWork(state);
 	const aborting = !roomMode && Boolean(state.sessionId && state.stoppingSessionIds?.[state.sessionId]);
@@ -323,7 +360,9 @@ export const Composer = memo(function Composer({
 	const modelsByProvider = useMemo(() => {
 		const groups = new Map<string, typeof state.modelOptions>();
 		for (const model of state.modelOptions) {
-			groups.set(model.provider, [...(groups.get(model.provider) ?? []), model]);
+			const group = groups.get(model.provider);
+			if (group) group.push(model);
+			else groups.set(model.provider, [model]);
 		}
 		return [...groups.entries()].sort(([left], [right]) => {
 			const leftProvider = state.modelOptionProviders.find((provider) => provider.id === left);
@@ -435,7 +474,7 @@ export const Composer = memo(function Composer({
 								className={inline
 									? "prompt-input-shell [&_[data-slot=input-group]]:rounded-[var(--radius)] [&_[data-slot=input-group]]:bg-muted/25 [&_[data-slot=input-group]]:shadow-none"
 									: "prompt-input-shell [&_[data-slot=input-group]]:rounded-[var(--radius)] [&_[data-slot=input-group]]:bg-background [&_[data-slot=input-group]]:shadow-[0_2px_12px_rgb(0_0_0/0.05)]"}
-								globalDrop={!disabled && !inline && globalDrop}
+								globalDrop={(!disabled || canQueueFirst) && !inline && globalDrop}
 								multiple
 								maxFileSize={1024 * 1024 * 1024}
 								onError={(error) => {
@@ -444,10 +483,15 @@ export const Composer = memo(function Composer({
 									else actions.showToast("附件类型不受支持", "warning");
 								}}
 								onSubmit={async ({ text, files, submitMode }) => {
-									const submissionSessionId = state.sessionId;
+									const submissionSessionId = canQueueFirst ? await draft?.ready : state.sessionId;
+									// Subscription completion updates the workbench before React commits the new ID.
+									const current = draft?.current ?? (() => latestState.current);
+									if (canQueueFirst && (!submissionSessionId || currentScope.current !== inputScopeKey || current().sessionId !== submissionSessionId))
+										throw new Error("新会话未就绪或已切换");
 									const submissionEditRequest = activeEditRequest;
 									const submissionEditKey = editRequestKey;
-									if ((!text.trim() && files.length === 0) || disabled || !submissionSessionId) return;
+									if (drafting && !canQueueFirst) throw new Error("会话尚未就绪");
+									if ((!text.trim() && files.length === 0) || (disabled && !canQueueFirst) || !submissionSessionId) return;
 									if (submissionEditRequest && editAttachmentState !== "ready") return;
 									if (submittingSessionIdsRef.current.has(submissionSessionId)) throw new Error("正在提交，请稍候");
 									submittingSessionIdsRef.current.add(submissionSessionId);
@@ -459,10 +503,10 @@ export const Composer = memo(function Composer({
 												if (!state.currentProjectId) throw new Error("请先选择项目");
 												return webApi.completions(state.currentProjectId, token, cursor, submissionSessionId);
 											});
-										if (sessionIdRef.current !== submissionSessionId) throw new Error("会话已切换，请确认后重新提交");
+										if (current().sessionId !== submissionSessionId) throw new Error("会话已切换，请确认后重新提交");
 										if (command) {
 											if (files.length) throw new Error("内置命令不接受附件，请移除附件后执行");
-											await executeComposerCommand(command, state, actions, (request) => {
+											await executeComposerCommand(command, current(), actions, (request) => {
 												actions.closeInspector();
 												if (request.kind === "model") {
 													setModelSearch(request.value ?? "");
@@ -480,7 +524,7 @@ export const Composer = memo(function Composer({
 														? "steer"
 														: "follow-up"
 													: state.composerMode;
-										if (sessionIdRef.current !== submissionSessionId) throw new Error("会话已切换，请确认后重新提交");
+										if (current().sessionId !== submissionSessionId) throw new Error("会话已切换，请确认后重新提交");
 										const uploadedFiles = [];
 										const totalBytes = files.reduce((sum, file) => sum + (file.sourceFile?.size ?? 0), 0);
 										let completedBytes = 0;
@@ -499,7 +543,7 @@ export const Composer = memo(function Composer({
 												});
 											}));
 											completedBytes += file.sourceFile.size;
-											if (sessionIdRef.current !== submissionSessionId) throw new Error("会话已切换，请确认后重新提交");
+											if (current().sessionId !== submissionSessionId) throw new Error("会话已切换，请确认后重新提交");
 										}
 										if (files.length) setUploadProgress((previous) => previous?.sessionId === submissionSessionId
 											? { ...previous, percent: 100, phase: "sending" } : previous);
@@ -515,8 +559,10 @@ export const Composer = memo(function Composer({
 											)
 												throw new Error("编辑目标已变更，请重新提交");
 											await actions.navigateTree(submissionEditRequest.entryId);
-											if (sessionIdRef.current !== submissionSessionId) throw new Error("会话已切换，请确认后重新提交");
+											if (current().sessionId !== submissionSessionId) throw new Error("会话已切换，请确认后重新提交");
 										}
+										if (!roomMode && (current().sessionId !== submissionSessionId || !canSendPrompt(current())))
+											throw new Error("会话不可用或已切换，请重新提交");
 										await (sendMessageOverride ?? actions.sendMessage)(
 											promptText,
 											mode,
@@ -552,17 +598,17 @@ export const Composer = memo(function Composer({
 								<PromptInputBody>
 									<PromptCompletionTextarea
 										className={executionStatusVisible ? "!pt-1.5" : undefined}
-										autoFocus={Boolean(activeEditRequest)}
+										autoFocus={Boolean(activeEditRequest || draft)}
 										aria-label={inline ? "编辑 Prompt" : "输入 Prompt"}
 										placeholder={
 											roomMode
 												? roomSending
 													? "正在等待智能体协作回复…"
 											: "发送消息给智能体协作中的智能体…"
-											: !state.sessionId
+											: !state.sessionId && !draft
 												? "选择或新建一个会话后开始"
-												: !state.sessionReady
-													? state.sessionError || state.transcriptError || state.subagentsError ? "会话同步失败，请重试" : "正在同步会话"
+												: drafting ? "描述你想完成的工作…" : !state.sessionReady
+													? !state.connected ? "连接已断开，正在重连" : "会话暂不可用，请重试"
 													: !state.connected
 														? "连接已断开，正在重连"
 														: acquiringSessionControl
@@ -573,12 +619,12 @@ export const Composer = memo(function Composer({
 																	? "当前会话不可写"
 																	: inline ? "输入 Prompt…" : "描述你想完成的工作…"
 										}
-										disabled={disabled}
+										disabled={disabled && !drafting}
 									/>
 								</PromptInputBody>
 								<PromptInputFooter className="flex-nowrap items-center gap-0.5 px-2 !pb-2 md:gap-1 md:px-3">
 									<PromptInputTools className="shrink-0">
-										<FileUploadButton disabled={disabled || editAttachmentState === "loading" || Boolean(visibleUploadProgress)} />
+										<FileUploadButton disabled={(disabled && !drafting) || editAttachmentState === "loading" || Boolean(visibleUploadProgress)} />
 									</PromptInputTools>
 									<PromptInputTools className="min-w-0 flex-[0_1_auto] flex-nowrap justify-end gap-0.5 md:gap-1">
 									{inline ? (
@@ -604,7 +650,7 @@ export const Composer = memo(function Composer({
 									) : null}
 									{inline ? null : roomMode ? <span className="px-2 text-xs text-muted-foreground">智能体协作</span> : (
 										<div className="shrink-0">
-											<ContextRing contextWindow={contextWindow} usedTokens={contextTokens} />
+											<ContextRing contextWindow={contextWindow} usedTokens={contextTokens} maximum={selectedModel?.contextWindow} />
 										</div>
 									)}
 									{inline || roomMode ? null : (
@@ -620,8 +666,10 @@ export const Composer = memo(function Composer({
 											thinkingLevels={thinkingLevels}
 											onOpenChange={handleSettingsOpenChange}
 											onSearchChange={setModelSearch}
-											onSelectModel={(provider, id) => void actions.updateModel(provider, id)}
-											onSelectThinking={(level) => void actions.updateThinking(level)}
+											contextWindow={contextWindow}
+											usedTokens={contextTokens}
+											onSelectModel={actions.updateModel}
+											onSelectThinking={actions.updateThinking}
 										/>
 									)}
 										{!inline && !roomMode && fastModeSupported ? (
@@ -640,15 +688,14 @@ export const Composer = memo(function Composer({
 											</PromptInputButton>
 										) : null}
 										{inline ? null : <div className="shrink-0 md:ml-1.5"><ComposerSubmitActions
-											disabled={disabled}
+											disabled={disabled && !canQueueFirst}
 											onAbort={() => void actions.abort()}
 											roomMode={roomMode}
 											sending={roomSending}
 											stopping={stopping}
 											aborting={aborting}
 											submitDisabled={
-												disabled ||
-												!state.sessionId ||
+												(!canQueueFirst && (disabled || !state.sessionId)) ||
 												Boolean(visibleUploadProgress) ||
 												(Boolean(activeEditRequest) && editAttachmentState !== "ready")
 											}

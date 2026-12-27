@@ -85,7 +85,7 @@ export function ComposerExecutionStatus({ state, onVisibilityChange }: { state: 
 		state.currentOperation?.status === "waiting_for_input" ||
 		state.pendingUiRequests.some((request) => request.operationId === state.currentOperation?.operationId);
 	const stopping = Boolean(sessionId && state.stoppingSessionIds[sessionId]);
-	const active = hasActiveSessionWork(state) || waitingForInput || stopping || Boolean(sessionId && connected && !sessionReady);
+	const active = hasActiveSessionWork(state) || waitingForInput || stopping || Boolean(state.sessionError);
 	const [now, setNow] = useState(() => Date.now());
 	const [check, setCheck] = useState<StatusCheck>({});
 	const [detailsOpen, setDetailsOpen] = useState(false);
@@ -159,12 +159,13 @@ export function ComposerExecutionStatus({ state, onVisibilityChange }: { state: 
 	const execution = operation && candidateExecution &&
 		operation.acceptedAt > candidateExecution.lastProgressAt ? undefined : candidateExecution;
 	const activeTools = execution?.phase === "tool" ? Object.values(state.liveTools).reverse() : [];
+	const wrapper = execution?.toolName === "codemode" || execution?.toolName === "codemode_wait";
 	const liveTool = activeTools.find((tool) => tool.name === execution?.toolName && tool.state === "running");
-	const nestedCall = liveTool ? undefined : activeTools.flatMap((tool) => tool.codemode?.calls ?? []).reverse()
-		.find((call) => call.name === execution?.toolName && call.status === "running");
-	const currentTool = liveTool ? toLiveToolViewModel(liveTool) : nestedCall ? toCodemodeToolViewModel(nestedCall)
+	const nestedCall = (wrapper ? [...(liveTool?.codemode?.calls ?? [])] : activeTools.flatMap((tool) => tool.codemode?.calls ?? []))
+		.reverse().find((call) => call.name !== "codemode-store" && call.status === "running" && (wrapper || call.name === execution?.toolName));
+	const currentTool = nestedCall ? toCodemodeToolViewModel(nestedCall) : wrapper ? undefined : liveTool ? toLiveToolViewModel(liveTool)
 		: execution?.toolName ? { id: execution.toolName, name: execution.toolName, summary: "", state: "input-available" as const } : undefined;
-	const toolLabel = currentTool ? toolStatusTitle(currentTool) : undefined;
+	const toolLabel = currentTool && currentTool.name !== "codemode-store" ? toolStatusTitle(currentTool) : undefined;
 	const observedAt = checked?.session?.observedAt;
 	const clock = checked?.clock && checked.clock.serverAt > (state.runtimeClock?.serverAt ?? -Infinity)
 		? checked.clock : state.runtimeClock;
@@ -184,7 +185,7 @@ export function ComposerExecutionStatus({ state, onVisibilityChange }: { state: 
 	const scheduledRetry = execution?.phase === "retry" && retryRemaining !== undefined && retryRemaining > 0;
 	const stale = connected && sessionReady && !waiting && !scheduledRetry && execution?.phase !== "idle" &&
 		silenceMs !== undefined && silenceMs >= SILENCE_NOTICE_MS;
-	let label = !connected ? "连接中断，运行状态未知" : state.sessionError ? state.sessionError : !sessionReady ? "正在同步运行状态"
+	let label = !connected ? "连接中断，运行状态未知" : state.sessionError ? state.sessionError : !sessionReady ? "正在恢复任务进度"
 		: stopping ? "正在停止，等待运行端确认" : waiting ? "等待你的确认"
 		: execution ? phaseLabels[execution.phase] : "运行状态尚未确认";
 	if (connected && sessionReady && !stopping && !waiting && execution) {

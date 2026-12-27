@@ -94,10 +94,10 @@ export function useWorkbenchSettingsActions({
 	);
 
 	const saveImageModelProviders = useCallback(
-		async (providers: Record<string, string>) => {
-			await webApi.imageModelProviders(providers);
+		async (providers: Record<string, string>, profiles?: Partial<Record<"fast" | "standard" | "precision", string[]>>) => {
+			await webApi.imageModelProviders(providers, profiles);
 			await refreshModelSettings();
-			showToast("生图模型 Provider 配置已保存", "success");
+			showToast("生图配置已保存", "success");
 		},
 		[refreshModelSettings, showToast],
 	);

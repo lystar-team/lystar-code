@@ -3,7 +3,7 @@ import ignore from "ignore";
 import { basename, dirname, join, relative, resolve, sep } from "path";
 import { CONFIG_DIR_NAME, getAgentDir } from "../config.ts";
 import { parseFrontmatter } from "../utils/frontmatter.ts";
-import { isPathWithin, resolvePath } from "../utils/paths.ts";
+import { getFileRevision, isPathWithin, resolvePath } from "../utils/paths.ts";
 import type { ResourceDiagnostic } from "./diagnostics.ts";
 import { createSyntheticSourceInfo, getResourcePathKey, type SourceInfo } from "./source-info.ts";
 
@@ -274,6 +274,17 @@ function loadSkillsFromDirInternal(
 	return { skills, diagnostics };
 }
 
+// Cache only the small fields consumed by discovery. Keep source, diagnostics and overrides per loader.
+const skillMetadata = new Map<
+	string,
+	{
+		revision: string;
+		name: string;
+		description: string;
+		disableModelInvocation: boolean;
+	}
+>();
+
 function loadSkillFromFile(
 	filePath: string,
 	source: string,
@@ -281,6 +292,22 @@ function loadSkillFromFile(
 	const diagnostics: ResourceDiagnostic[] = [];
 	const isDeclaredSkill = basename(filePath) === "SKILL.md";
 
+	const revision = getFileRevision(filePath);
+	const cached = skillMetadata.get(filePath);
+	const skillDir = dirname(filePath);
+	if (cached && cached.revision === revision) {
+		return {
+			skill: {
+				name: cached.name,
+				description: cached.description,
+				disableModelInvocation: cached.disableModelInvocation,
+				filePath,
+				baseDir: skillDir,
+				sourceInfo: createSkillSourceInfo(filePath, skillDir, source),
+			},
+			diagnostics,
+		};
+	}
 	let rawContent: string;
 	try {
 		rawContent = readFileSync(filePath, "utf-8");
@@ -307,7 +334,6 @@ function loadSkillFromFile(
 		return { skill: null, diagnostics };
 	}
 
-	const skillDir = dirname(filePath);
 	const parentDirName = basename(skillDir);
 
 	// Validate description
@@ -331,14 +357,21 @@ function loadSkillFromFile(
 		return { skill: null, diagnostics };
 	}
 
+	const metadata = {
+		name: copyString(name),
+		description: copyString(description),
+		disableModelInvocation: frontmatter["disable-model-invocation"] === true,
+	};
+	if (revision && !diagnostics.length) {
+		if (skillMetadata.size >= 512 && !cached) skillMetadata.delete(skillMetadata.keys().next().value!);
+		skillMetadata.set(filePath, { revision, ...metadata });
+	}
 	return {
 		skill: {
-			name: copyString(name),
-			description: copyString(description),
+			...metadata,
 			filePath,
 			baseDir: skillDir,
 			sourceInfo: createSkillSourceInfo(filePath, skillDir, source),
-			disableModelInvocation: frontmatter["disable-model-invocation"] === true,
 		},
 		diagnostics,
 	};

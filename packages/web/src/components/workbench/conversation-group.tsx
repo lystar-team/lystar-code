@@ -1,4 +1,4 @@
-import { CheckCircle2, ChevronDownIcon, CircleX, LoaderCircle, WrenchIcon } from "lucide-react";
+import { CheckCircle2, ChevronDownIcon, CircleX, LoaderCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { AgentStepRenderItem } from "./conversation-render-model";
 import type { ConversationGroupLayout } from "./conversation-list";
@@ -30,17 +30,17 @@ export function ConversationGroup({ entry, open, headerRef, headerIndex, padding
 			<CollapsibleTrigger asChild>
 				<button ref={headerRef} data-index={headerIndex} data-conversation-row={entry.key}
 					aria-label={entry.step.title + "，" + (open ? "收起" : "展开")}
-					className={"flex min-h-7 w-full min-w-0 items-center gap-2 rounded-md px-1 py-0.5 text-left transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring " + (open ? "sticky top-0 z-[5] bg-background" : "")}
+					className={"conversation-activity-row w-full min-w-0 rounded-md text-left transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring " + (open ? "sticky top-0 z-[5] bg-background" : "")}
 					data-transcript-resize-anchor type="button">
-					<StatusIcon className={"size-4 shrink-0 " + (entry.step.status === "running" ? "animate-spin text-muted-foreground" : entry.step.status === "completed" ? "text-emerald-600 dark:text-emerald-500" : "text-muted-foreground")} />
-					<span className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground">{entry.step.title}</span>
+					<StatusIcon className={"size-4 shrink-0 " + (entry.step.status === "running" ? "animate-spin text-muted-foreground" : "text-muted-foreground")} />
+					<span className="min-w-0 flex-1 truncate">{entry.step.title}</span>
 					<AgentStepDuration step={entry.step} clientClockOffsetMs={entry.clientClockOffsetMs} />
 					<ChevronDownIcon className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]/agent-step:rotate-180" />
 				</button>
 			</CollapsibleTrigger>
 			<GsapCollapsibleContent open={open} onCollapseComplete={onCollapseComplete} data-transcript-resize-anchor>
 				{padding}
-				<div className="ml-[7px] grid min-w-0 gap-0 border-l border-border/60 pl-4">{children}</div>
+				<div className="grid min-w-0 gap-0">{children}</div>
 			</GsapCollapsibleContent>
 		</Collapsible>;
 	}
@@ -48,11 +48,10 @@ export function ConversationGroup({ entry, open, headerRef, headerIndex, padding
 		<CollapsibleTrigger asChild>
 			<button ref={headerRef} data-index={headerIndex} data-conversation-row={entry.key}
 				aria-label={"工作过程，" + (open ? "收起" : "展开")}
-				className="flex min-h-7 w-full min-w-0 items-center gap-1.5 rounded-md px-1 py-0.5 text-left text-sm text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+				className="flex min-h-7 w-full min-w-0 items-center gap-1.5 rounded-md py-0.5 text-left text-sm text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 				data-transcript-resize-anchor type="button">
-				<WrenchIcon className="size-4 shrink-0" />
-				<span className="min-w-0 flex-1 text-[13px]">工作过程</span>
-				<ChevronDownIcon className="size-4 shrink-0 transition-transform group-data-[state=open]/work-process:rotate-180" />
+				<span className="min-w-0 text-[13px]">{entry.durationLabel ? `已处理 ${entry.durationLabel}` : "已处理"}</span>
+				<ChevronDownIcon className="size-3.5 shrink-0 -rotate-90 transition-transform group-data-[state=open]/work-process:rotate-0" />
 			</button>
 		</CollapsibleTrigger>
 		<GsapCollapsibleContent open={open} onCollapseComplete={onCollapseComplete} data-transcript-resize-anchor>

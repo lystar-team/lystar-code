@@ -6,11 +6,13 @@ export function ModelBrandIcon({
 	modelId,
 	name,
 	small = false,
+	plain = false,
 }: {
 	providerId: string;
 	modelId: string;
 	name: string;
 	small?: boolean;
+	plain?: boolean;
 }) {
 	const iconId = modelIconId(providerId, modelId, name);
 	const src = iconId ? `/brand/models/${iconId}.svg` : `/brand/providers/${providerIconId(providerId)}.svg`;
@@ -18,11 +20,11 @@ export function ModelBrandIcon({
 		<span
 			className={cn(
 				"inline-flex shrink-0 items-center justify-center rounded-md border border-border bg-background",
-				small ? "size-9" : "size-9",
+				plain ? "size-5 border-0 bg-transparent" : "size-9",
 			)}
 			aria-hidden="true"
 		>
-			<img src={src} className={cn("object-contain dark:invert", small ? "size-6" : "size-5")} alt="" />
+			<img src={src} className={cn("object-contain dark:invert", small && !plain ? "size-6" : "size-5")} alt="" />
 		</span>
 	);
 }

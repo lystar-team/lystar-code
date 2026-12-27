@@ -110,9 +110,10 @@ export function watchServiceEventLoop(
 	histogram.enable();
 	const log = (event: string, fields: ServiceEventFields) => logWebServiceEvent(component, event, fields);
 	const logPath = configuredServiceEventLogPath();
-	const recorder = logPath
-		? createServiceCpuRecorder(component, `${logPath.slice(0, -".sqlite".length)}-${component}-cpu`, log)
-		: undefined;
+	const recorder =
+		logPath && process.env.LYSTAR_WEB_CPU_PROFILE === "1"
+			? createServiceCpuRecorder(component, `${logPath.slice(0, -".sqlite".length)}-${component}-cpu`, log)
+			: undefined;
 	let samples = 0;
 	let lastTick = performance.now();
 	let lastCpu = process.cpuUsage();

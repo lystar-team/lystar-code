@@ -52,7 +52,7 @@ export function modelIconId(providerId: string, modelId: string, name: string) {
 	if (/\bgemini\b/iu.test(value)) return "gemini";
 	if (/\bgemma\b/iu.test(value)) return "gemma";
 	if (/\bdeepseek\b/iu.test(value)) return "deepseek";
-	if (/\bqwen\b/iu.test(value)) return "qwen";
+	if (/\bqwen(?=\d|\b)/iu.test(value)) return "qwen";
 	if (/\bkimi\b/iu.test(value)) return "kimi";
 	if (/\bmistral\b/iu.test(value)) return "mistral";
 	if (/\bminimax\b/iu.test(value)) return "minimax";
@@ -73,6 +73,9 @@ export function formatModelDisplayName(model: { id: string; name?: string } | un
 		.filter(Boolean)
 		.map((token) => {
 			if (/^gpt$/iu.test(token)) return "GPT";
+			if (/^glm$/iu.test(token)) return "GLM";
+			if (/^deepseek$/iu.test(token)) return "DeepSeek";
+			if (/^mimo$/iu.test(token)) return "MiMo";
 			if (/^o\d+[a-z]*$/iu.test(token)) return token.toUpperCase();
 			if (/^\d+[a-z]+$/iu.test(token)) return token.toUpperCase();
 			return token.charAt(0).toUpperCase() + token.slice(1).toLowerCase();

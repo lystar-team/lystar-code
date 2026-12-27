@@ -204,6 +204,50 @@ kbd {
 	font-size: 10px;
 }
 
+.model-thinking-range {
+	appearance: none;
+	height: 24px;
+	border-radius: 999px;
+	vertical-align: middle;
+}
+
+.model-thinking-range::-webkit-slider-thumb {
+	appearance: none;
+	width: 30px;
+	height: 30px;
+	border-radius: 50%;
+	background: linear-gradient(var(--brand) 0 0) 35% 56% / 2px 6px no-repeat,
+		linear-gradient(var(--brand) 0 0) center / 2px 10px no-repeat,
+		linear-gradient(var(--brand) 0 0) 65% 42% / 2px 14px no-repeat, var(--background);
+	box-shadow: 0 1px 6px #0003;
+}
+
+.model-thinking-range::-moz-range-thumb {
+	width: 28px;
+	height: 28px;
+	border-radius: 50%;
+	background: var(--background);
+	border: 1px solid var(--border);
+	box-shadow: 0 1px 6px #0003;
+}
+
+.conversation-activity-row {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-height: 28px;
+	padding: 2px 4px;
+	font-size: 13px;
+	line-height: 20px;
+	color: var(--muted-foreground);
+}
+
+.conversation-activity-row > svg:first-child {
+	flex: 0 0 16px;
+	width: 16px;
+	height: 16px;
+}
+
 .tool-batch-stack {
 	display: grid;
 	min-width: 0;
@@ -454,6 +498,55 @@ div:has(> .prompt-input-shell ~ [data-slot="composer-session-stats"]) .prompt-in
 	:root[data-theme=""] .code-block-pre[data-code-background="themed"] {
 		background-color: var(--shiki-dark-bg, var(--background)) !important;
 	}
+}
+
+[data-streamdown="table-wrapper"] {
+	min-width: 0;
+	max-width: 100%;
+	gap: 0;
+	overflow: hidden;
+	border-radius: 1rem;
+	padding: 0;
+	background: var(--background);
+}
+
+[data-streamdown="table-wrapper"] > :first-child:not(:only-child) {
+	min-height: 44px;
+	padding: 0.375rem 0.875rem;
+	border-bottom: 1px solid var(--border);
+	background: var(--muted);
+	color: var(--muted-foreground);
+}
+
+[data-streamdown="table-wrapper"] > :first-child:not(:only-child)::before {
+	content: "表格";
+	margin-right: auto;
+	font-size: var(--font-size-ui);
+}
+
+[data-streamdown="table-wrapper"] > :last-child {
+	min-width: 0;
+	border: 0;
+	border-radius: 0;
+}
+
+[data-streamdown="table-wrapper"] table {
+	margin: 0;
+	border-collapse: collapse;
+}
+
+[data-streamdown="table-wrapper"] thead {
+	background: var(--background);
+}
+
+[data-streamdown="table-wrapper"] :is(th, td) {
+	padding: 0.625rem 0.875rem;
+	vertical-align: middle;
+	border: 0;
+}
+
+[data-streamdown="table-wrapper"] :is(th, td) + :is(th, td) {
+	border-inline-start: 1px solid var(--border);
 }
 
 :is(.is-assistant, .markdown-file-preview) [data-streamdown="code-block"] {

@@ -17,6 +17,7 @@ const webRuntimeEntries = process.argv.includes("--with-web-runtime")
 	? {
 			"web-runtime": join(webRuntimeDir, "cli.js"),
 			"session-host-worker": join(webRuntimeDir, "session-host-worker.js"),
+			"service-event-log-worker": join(webRuntimeDir, "service-event-log-worker.js"),
 		}
 	: undefined;
 const banner = {

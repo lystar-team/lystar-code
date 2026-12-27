@@ -50,17 +50,23 @@ export function buildConversationListModel(items: readonly ConversationRenderIte
 	};
 	const project = (entries: readonly ConversationRenderItem[], context: "root" | "step" | "process"): ConversationListNode[] => {
 		const nodes: ConversationListNode[] = [];
-		for (let index = 0; index < entries.length; index++) {
-			const entry = entries[index]!;
+		const visible = entries.filter((entry) => entry.kind !== "result-boundary");
+		let durationInHeader = false;
+		for (let index = 0; index < visible.length; index++) {
+			let entry = visible[index]!;
+			if (entry.kind === "work-process") durationInHeader = Boolean(entry.durationLabel);
+			if (entry.kind === "message") {
+				if (durationInHeader && entry.durationLabel) entry = { ...entry, durationLabel: undefined };
+				durationInHeader = false;
+			}
 			if (index > 0 && context !== "step") nodes.push(...space(
-				"gap:" + entries[index - 1]!.key + ":" + entry.key,
-				options.gap(entries[index - 1]!, entry),
+				"gap:" + visible[index - 1]!.key + ":" + entry.key,
+				options.gap(visible[index - 1]!, entry),
 			));
 			const start = rows.length;
 			if (entry.kind === "agent-step" || entry.kind === "work-process") {
-				const open = entry.kind === "agent-step"
-					? options.expandedAgentSteps.get(entry.key) ?? (entry.step.status === "running" || entry.items.some((item) => item.kind === "thinking" && options.expandedThinking.get(item.key)))
-					: options.expandedWorkProcesses.get(entry.key) ?? entry.items.some((item) => item.kind === "thinking" ? options.expandedThinking.get(item.key) : item.kind === "agent-step" && item.items.some((child) => child.kind === "thinking" && options.expandedThinking.get(child.key)));
+				const choices = entry.kind === "agent-step" ? options.expandedAgentSteps : options.expandedWorkProcesses;
+				const open = choices.get(entry.key) ?? true;
 				rows.push({ key: entry.key, kind: "header", entry, height: 28, stepChild: false });
 				const children = open || options.retainedGroups.has(entry.key) ? [
 					...space(entry.key + ":padding", entry.kind === "agent-step" ? 4 : 8),
@@ -71,10 +77,10 @@ export function buildConversationListModel(items: readonly ConversationRenderIte
 				const tools = entry.batches.flatMap((batch) => batch.tools);
 				const presentation = options.toolPresentation(entry.key, tools);
 				const activity = options.toolActivityPresentation(entry);
-				const activityKind = presentation === "group" ? activity.kind : undefined;
+				const activityKind = activity.kind === "summary" || presentation === "group" ? activity.kind : undefined;
 				if (activityKind) {
 					const group = { ...entry, activityKind };
-					const open = options.expandedToolBatches.get(entry.key) ?? tools.some((tool) => tool.state === "input-available" || tool.state === "input-queued");
+					const open = options.expandedToolBatches.get(entry.key) ?? false;
 					rows.push({ key: entry.key, kind: "header", entry, height: 28, stepChild: false });
 					const children = open || options.retainedGroups.has(entry.key) ? [
 						...space(entry.key + ":padding", 6),

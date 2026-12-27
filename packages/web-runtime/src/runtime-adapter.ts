@@ -1243,6 +1243,7 @@ function modelSummary(
 				}
 			: {}),
 		input: model.input,
+		contextWindows: runtime.getContextWindows(model.provider, model.id),
 		contextWindow: model.contextWindow,
 		maxTokens: model.maxTokens,
 		thinkingLevelMap: model.thinkingLevelMap,
@@ -1901,6 +1902,7 @@ class CoreRuntimeSession implements RuntimeSession {
 		this.emit({ type: "progress", payload: progress }),
 	);
 	private committedEntryCount = 0;
+	private hasCommittedTranscript = false;
 	private lastTranscriptGeneration?: string;
 	private lastTranscriptRevision = 0;
 	private disposed = false;
@@ -1960,6 +1962,26 @@ class CoreRuntimeSession implements RuntimeSession {
 		return true;
 	}
 
+	canSuspend(): boolean {
+		const session = this.runtime.session;
+		return (
+			!this.disposed &&
+			!this.hasExternalClients() &&
+			!this.stopping &&
+			!this.stepController.activeStep &&
+			this.pendingTurnInputs === 0 &&
+			this.activeExtensionActivities.length === 0 &&
+			session.isIdle &&
+			!session.isBashRunning &&
+			session.sessionManager.isPersisted() &&
+			!!session.sessionFile &&
+			existsSync(session.sessionFile) &&
+			!session.hasPendingBashMessages &&
+			this.activeBashOperations.size === 0 &&
+			this.activePromptOperations.size === 0
+		);
+	}
+
 	hasExternalClients(): boolean {
 		const companion = this.companion as unknown as
 			| {
@@ -1976,7 +1998,8 @@ class CoreRuntimeSession implements RuntimeSession {
 		const entries = this.runtime.session.sessionManager.getEntries();
 		this.committedEntryCount = entries.length;
 		this.lastTranscriptGeneration = storage.generation;
-		this.lastTranscriptRevision = entries.some(isTranscriptEntry) ? storage.revision : 0;
+		this.hasCommittedTranscript = entries.some(isTranscriptEntry);
+		this.lastTranscriptRevision = this.hasCommittedTranscript ? storage.revision : 0;
 		this.runtime.setRebindSession(async () => this.bindCurrentSession());
 		await this.bindCurrentSession();
 	}
@@ -2360,7 +2383,7 @@ class CoreRuntimeSession implements RuntimeSession {
 		}
 		signal.throwIfAborted();
 		if (this.stopping) return undefined;
-		const entryCount = this.runtime.session.sessionManager.getEntries().length;
+		const entryCount = this.runtime.session.sessionManager.getEntryCount();
 		const previousToolNames = this.runtime.session.getActiveToolNames();
 		if (options.activeToolNames) this.runtime.session.setActiveToolsByName([...options.activeToolNames]);
 		let turn: AgentTurnContext | undefined;
@@ -2377,7 +2400,7 @@ class CoreRuntimeSession implements RuntimeSession {
 			if (this.stopping) return turn;
 			const turnResult = turn ? this.runtime.session.getTurnResult(turn.turnId) : undefined;
 			if (turnResult?.outcome === "failed") {
-				const error = promptFailure(this.runtime.session.sessionManager.getEntries().slice(entryCount));
+				const error = promptFailure(this.runtime.session.sessionManager.getEntries(entryCount));
 				throw new Error(error ?? "模型响应失败");
 			}
 			this.emitCommittedEntries();
@@ -2499,9 +2522,9 @@ class CoreRuntimeSession implements RuntimeSession {
 					result.workspace.baselineTree !== currentWorkspace.baselineTree))
 		)
 			return;
-		const latestAssistantMessageId = [...sessionManager.getEntries()]
-			.reverse()
-			.find((entry) => entry.type === "message" && entry.message.role === "assistant")?.id;
+		const latestAssistantMessageId = sessionManager
+			.getEntries()
+			.findLast((entry) => entry.type === "message" && entry.message.role === "assistant")?.id;
 		const persistedResult: SessionCollaborationResult = {
 			taskId: result.taskId,
 			outcome: result.outcome,
@@ -2595,7 +2618,7 @@ class CoreRuntimeSession implements RuntimeSession {
 		const currentModel = this.runtime.session.model;
 		if (!currentModel || currentModel.provider !== provider) return;
 		const refreshedModel = modelRuntime.getModel(currentModel.provider, currentModel.id);
-		if (refreshedModel && refreshedModel !== currentModel) this.runtime.session.agent.state.model = refreshedModel;
+		if (refreshedModel && refreshedModel !== currentModel) this.runtime.session.refreshContextModel(refreshedModel);
 	}
 
 	async setModel(modelRef: ModelRef): Promise<void> {
@@ -2607,7 +2630,8 @@ class CoreRuntimeSession implements RuntimeSession {
 				code: "model_not_found",
 			});
 		}
-		await this.runtime.session.setModel(model, { persist: true });
+		if (modelRef.contextWindow !== undefined) this.runtime.session.setContextWindow(model, modelRef.contextWindow);
+		else await this.runtime.session.setModel(model, { persist: true });
 		await this.runtime.services.settingsManager.flush();
 		this.emitStateChanged();
 	}
@@ -2903,12 +2927,11 @@ class CoreRuntimeSession implements RuntimeSession {
 					(event.message.stopReason === "stop" || event.message.stopReason === "length");
 				const stepId = finalAssistantMessage ? undefined : this.stepController.activeStep?.id;
 				if (stepId) {
-					const entryOffset = session.sessionManager.getEntries().length;
+					const entryOffset = session.sessionManager.getEntryCount();
 					queueMicrotask(() => {
 						if (this.disposed || this.runtime.session !== session) return;
 						const entry = session.sessionManager
-							.getEntries()
-							.slice(entryOffset)
+							.getEntries(entryOffset)
 							.find((candidate) => candidate.type === "message" && candidate.message.role === messageRole);
 						if (entry) this.stepController.associateMessage(entry.id, stepId);
 					});
@@ -3003,8 +3026,7 @@ class CoreRuntimeSession implements RuntimeSession {
 	private emitCommittedEntries(): void {
 		if (!existsSync(this.sessionPath)) return;
 		const session = this.runtime.session;
-		const entries = session.sessionManager.getEntries();
-		const committed = entries.slice(this.committedEntryCount);
+		const committed = session.sessionManager.getEntries(this.committedEntryCount);
 		if (committed.length === 0) return;
 		const transcriptEntries = committed.filter(isTranscriptEntry);
 		const activityMarkers = transcriptEntries.flatMap((entry) => {
@@ -3015,11 +3037,12 @@ class CoreRuntimeSession implements RuntimeSession {
 			(entry) =>
 				entry.type === "message" && (entry.message.role === "assistant" || entry.message.role === "bashExecution"),
 		);
-		const hasTranscriptBeforeCommit = entries.slice(0, this.committedEntryCount).some(isTranscriptEntry);
+
 		const hasNotification = transcriptEntries.some(
 			(entry) => entry.type === "custom" && entry.customType === EXTENSION_NOTIFICATION_CUSTOM_TYPE,
 		);
-		if (!hasTranscriptBeforeCommit && !hasCompletedEntry && activityMarkers.length === 0 && !hasNotification) return;
+		if (!this.hasCommittedTranscript && !hasCompletedEntry && activityMarkers.length === 0 && !hasNotification)
+			return;
 
 		const activityMarkersById = new Map<
 			string,
@@ -3071,7 +3094,9 @@ class CoreRuntimeSession implements RuntimeSession {
 			if (activeRelatedEntryIds.has(entry.id) || completedRelatedEntryIds.has(entry.id)) continue;
 			includedEntryIds.add(entry.id);
 		}
-		const emittedEntries = entries.filter((entry) => includedEntryIds.has(entry.id));
+		// Only extension activities can pull in entries from an earlier commit.
+		const source = activityEntryIds.size ? session.sessionManager.getEntries() : transcriptEntries;
+		const emittedEntries = source.filter((entry) => includedEntryIds.has(entry.id));
 		const emittedFileToolCallIds = new Set<string>();
 		const requiredToolCallIds = new Set<string>();
 		for (const entry of emittedEntries) {
@@ -3109,7 +3134,8 @@ class CoreRuntimeSession implements RuntimeSession {
 		const agentSteps = this.stepController.stepsForEntries(transcriptEntries);
 		// 落盘条目按 entryId+viewIndex 映射回实时块：前端不再按正文猜测身份。
 		const blockMappings = getWebConversationStream(session).mappingsForEntries(emittedEntries);
-		this.committedEntryCount = entries.length;
+		this.committedEntryCount += committed.length;
+		this.hasCommittedTranscript ||= transcriptEntries.length > 0;
 		const storage = sessionGeneration(this.sessionPath, session.sessionId);
 		const fromRevision = this.lastTranscriptGeneration === storage.generation ? this.lastTranscriptRevision : 0;
 		this.lastTranscriptGeneration = storage.generation;
@@ -3230,6 +3256,42 @@ export class CodingAgentRuntimeAdapter implements RuntimeAdapter {
 
 	get hasClaimedInitialRuntime(): boolean {
 		return this.initialRuntimeClaimed;
+	}
+
+	/** Persist a blank Web session without constructing a model runtime or loading extensions. */
+	async createSessionRecord(cwd: string): Promise<SessionStateSnapshot> {
+		const settings = this.settingsForCwd(cwd);
+		const provider = settings.getDefaultProvider();
+		const id = settings.getDefaultModel();
+		const manager = await SessionManager.createAsync(cwd, getDefaultSessionDir(cwd, this.agentDir), {
+			persistHeader: true,
+		});
+		try {
+			const path = manager.getSessionFile()!;
+			const header = manager.getHeader()!;
+			const storage = sessionGeneration(path, header.id);
+			return {
+				id: header.id,
+				path,
+				cwd: header.cwd,
+				createdAt: Date.parse(header.timestamp),
+				updatedAt: storage.updatedAt,
+				phase: "idle",
+				activity: "idle",
+				...(provider && id ? { model: { provider, id } } : {}),
+				thinkingLevel: settings.getDefaultThinkingLevel() ?? "off",
+				attached: false,
+				writeAccess: "owned",
+				revision: 0,
+				leafId: null,
+				queuedSteerCount: 0,
+				queuedFollowUpCount: 0,
+				transcriptGeneration: storage.generation,
+				transcriptRevision: storage.revision,
+			};
+		} finally {
+			manager.dispose();
+		}
 	}
 
 	async createSession(
@@ -3886,11 +3948,16 @@ export class CodingAgentRuntimeAdapter implements RuntimeAdapter {
 	async getImageModelSettings(): Promise<ImageModelSettings | undefined> {
 		const runtime = await this.getModelRuntime();
 		const providers = runtime.getImageModelProviders();
-		return providers ? { providers } : undefined;
+		const profiles = runtime.getImageModelProfiles();
+		return providers || profiles ? { providers: providers ?? {}, ...(profiles ? { profiles } : {}) } : undefined;
 	}
 
 	async setImageModelSettings(input: ImageModelSettings): Promise<ImageModelSettings> {
-		await saveModelsJsonImageModelProvidersConfig(join(this.agentDir, "models.json"), input.providers);
+		await saveModelsJsonImageModelProvidersConfig(
+			join(this.agentDir, "models.json"),
+			input.providers,
+			input.profiles,
+		);
 		const runtime = await this.getModelRuntime();
 		await runtime.refresh({ allowNetwork: false });
 		return input;
@@ -3916,6 +3983,7 @@ export class CodingAgentRuntimeAdapter implements RuntimeAdapter {
 				name: model.name,
 				reasoning: model.reasoning,
 				fastModeSupported: supportsFastMode(model),
+				contextWindows: runtime.getContextWindows(model.provider, model.id),
 				contextWindow: model.contextWindow,
 				supportedThinkingLevels: getSupportedThinkingLevels(model),
 			}));
@@ -4000,6 +4068,8 @@ export class CodingAgentRuntimeAdapter implements RuntimeAdapter {
 				retryable: false,
 			});
 		}
+		const limit = input.contextWindow ?? existing?.contextWindow ?? previous?.contextWindow;
+		if (input.contextWindows?.some((size) => !limit || size > limit)) throw new Error("上下文档位不能超过模型上限");
 		const override: ModelsJsonModelOverride = {
 			...(input.name ? { name: input.name } : {}),
 			reasoning: input.reasoning,
@@ -4007,6 +4077,7 @@ export class CodingAgentRuntimeAdapter implements RuntimeAdapter {
 			...(input.nativeSteering !== undefined ? { nativeSteering: input.nativeSteering } : {}),
 			...(input.thinkingLevelMap ? { thinkingLevelMap: input.thinkingLevelMap } : {}),
 			input: input.input,
+			...(input.contextWindows ? { contextWindows: input.contextWindows } : {}),
 			...(input.contextWindow ? { contextWindow: input.contextWindow } : {}),
 			...(input.maxTokens ? { maxTokens: input.maxTokens } : {}),
 		};
@@ -4055,6 +4126,7 @@ export class CodingAgentRuntimeAdapter implements RuntimeAdapter {
 					: {}),
 				...(previous.headers ? { headers: previous.headers } : {}),
 				...(previous.compat ? { compat: previous.compat as ModelsJsonModelOverride["compat"] } : {}),
+				...(input.contextWindows ? { contextWindows: input.contextWindows } : {}),
 				contextWindow: input.contextWindow ?? previous.contextWindow,
 				maxTokens: input.maxTokens ?? previous.maxTokens,
 			});
@@ -4084,6 +4156,7 @@ export class CodingAgentRuntimeAdapter implements RuntimeAdapter {
 				...(input.nativeSteering !== undefined ? { nativeSteering: input.nativeSteering } : {}),
 				input: input.input,
 				...(existing?.cost ? { cost: existing.cost } : {}),
+				...(input.contextWindows ? { contextWindows: input.contextWindows } : {}),
 				...(input.contextWindow
 					? { contextWindow: input.contextWindow }
 					: existing?.contextWindow

@@ -711,6 +711,7 @@ export class AgentSession {
 		this._customTools = config.customTools ?? [];
 		this._cwd = config.cwd;
 		this._modelRuntime = config.modelRuntime;
+		this._restoreContextWindow();
 		this._baseStreamFunction = this.agent.streamFunction;
 		this._wrappedStreamFunction = (model, context, options) =>
 			this._baseStreamFunction(model, context, {
@@ -2269,6 +2270,45 @@ export class AgentSession {
 		return this.agent.state.thinkingLevel;
 	}
 
+	private _contextSelection?: { provider: string; id: string; tokens: number };
+
+	private _restoreContextWindow(): void {
+		this._contextSelection = undefined;
+		const model = this.model;
+		if (!model) return;
+		for (const entry of this.sessionManager.getBranch().reverse()) {
+			if (entry.type !== "custom" || entry.customType !== "context_window") continue;
+			const data = entry.data as Partial<{ provider: string; id: string; tokens: number }> | undefined;
+			if (data?.provider !== model.provider || data.id !== model.id) continue;
+			if (data.tokens && Number.isSafeInteger(data.tokens) && data.tokens > 0)
+				this._contextSelection = { provider: model.provider, id: model.id, tokens: data.tokens };
+			break;
+		}
+		this.refreshContextModel(this._modelRuntime.getModel(model.provider, model.id) ?? model);
+	}
+
+	/** Apply a branch-local budget without changing the shared catalog model. */
+	refreshContextModel(model: Model<Api>): void {
+		const selection = this._contextSelection;
+		const windows = this._modelRuntime.getContextWindows(model.provider, model.id);
+		const selected =
+			selection?.provider === model.provider && selection.id === model.id ? selection.tokens : undefined;
+		const tokens = selected ?? windows?.[0] ?? model.contextWindow;
+		this.agent.state.model = tokens < model.contextWindow ? { ...model, contextWindow: tokens } : model;
+	}
+
+	/** Persist a context choice on the current branch, not as a global model change. */
+	setContextWindow(model: Model<Api>, tokens: number): void {
+		if (this.model?.provider !== model.provider || this.model.id !== model.id)
+			throw new Error("当前模型已切换，请重新选择");
+		if (!Number.isSafeInteger(tokens) || tokens <= 0 || tokens > model.contextWindow)
+			throw new Error("上下文窗口超出模型范围");
+		const selection = { provider: model.provider, id: model.id, tokens };
+		this.sessionManager.appendCustomEntry("context_window", selection);
+		this._contextSelection = selection;
+		this.refreshContextModel(model);
+	}
+
 	private _restoreFastMode(): void {
 		const entry = this.sessionManager
 			.getBranch()
@@ -3735,6 +3775,7 @@ export class AgentSession {
 		const previousModel = this.model;
 		const thinkingLevel = this._getThinkingLevelForModelSwitch(model);
 		this.agent.state.model = model;
+		this._restoreContextWindow();
 		this.sessionManager.appendModelChange(model.provider, model.id);
 		if (this._fastMode && !supportsFastMode(model)) {
 			this.sessionManager.appendCustomEntry("fast_mode", { enabled: false });
@@ -3802,6 +3843,7 @@ export class AgentSession {
 
 		// Apply model
 		this.agent.state.model = next.model;
+		this._restoreContextWindow();
 		this.sessionManager.appendModelChange(next.model.provider, next.model.id);
 		if (this._fastMode && !supportsFastMode(next.model)) {
 			this.sessionManager.appendCustomEntry("fast_mode", { enabled: false });
@@ -3837,6 +3879,7 @@ export class AgentSession {
 
 		const thinkingLevel = this._getThinkingLevelForModelSwitch(nextModel);
 		this.agent.state.model = nextModel;
+		this._restoreContextWindow();
 		this.sessionManager.appendModelChange(nextModel.provider, nextModel.id);
 		if (this._fastMode && !supportsFastMode(nextModel)) {
 			this.sessionManager.appendCustomEntry("fast_mode", { enabled: false });
@@ -4687,7 +4730,7 @@ export class AgentSession {
 			return;
 		}
 
-		this.agent.state.model = refreshedModel;
+		this.refreshContextModel(refreshedModel);
 	}
 
 	private _bindExtensionCore(runner: ExtensionRunner): void {
@@ -5476,6 +5519,7 @@ export class AgentSession {
 
 			// Update finalized context from the canonical session projection.
 			this._restoreFastMode();
+			this._restoreContextWindow();
 			this._refreshFinalizedContext();
 			this._restoreToolsFromTranscript();
 

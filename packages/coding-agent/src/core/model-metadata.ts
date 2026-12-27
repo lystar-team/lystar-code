@@ -1,31 +1,41 @@
 import { type AnyModel, type Api, isModelType, type Model, type Provider } from "@earendil-works/pi-ai";
 import { ModelsDevCatalog } from "@earendil-works/pi-ai/utils/models-dev";
-import type { AuthStorageBackend } from "./auth-storage.ts";
+import { getFileRevision, normalizePath } from "../utils/paths.ts";
+import { FileAuthStorageBackend } from "./auth-storage.ts";
 import type { ModelsJsonProvider } from "./model-config.ts";
 import { applyModelOverride, type ProviderConfigInput } from "./provider-composer.ts";
 
-// 相同内容只保留一份已解析目录，避免每次重建会话都重建模型索引。
-let cachedCatalog: { content: string; catalog: ModelsDevCatalog } | undefined;
+// One immutable directory per process. Do not retain a second multi-megabyte JSON string.
+let cachedCatalog: { path: string; revision: string; catalog: ModelsDevCatalog } | undefined;
+
 /** 使用现有原子写入和文件锁保存目录，不写用户的模型配置。 */
 export class ModelMetadataStore {
-	private readonly storage: AuthStorageBackend;
+	private readonly storage: FileAuthStorageBackend;
+	private readonly path: string;
 
-	constructor(storage: AuthStorageBackend) {
-		this.storage = storage;
+	constructor(path: string) {
+		this.path = normalizePath(path);
+		this.storage = new FileAuthStorageBackend(path);
 	}
 
-	read(signal?: AbortSignal): Promise<ModelsDevCatalog | undefined> {
-		return this.storage.withLockAsync(
+	async read(signal?: AbortSignal): Promise<ModelsDevCatalog | undefined> {
+		signal?.throwIfAborted();
+		const cached = cachedCatalog;
+		if (cached?.path === this.path && cached.revision === getFileRevision(this.path)) return cached.catalog;
+		return this.storage.withLockAsync<ModelsDevCatalog | undefined>(
 			async (content) => {
 				if (!content) return { result: undefined };
-				if (cachedCatalog?.content === content) return { result: cachedCatalog.catalog };
+				// A concurrent cold reader may already have parsed this revision while we waited for the lock.
+				const revision = getFileRevision(this.path);
+				if (cachedCatalog?.path === this.path && cachedCatalog.revision === revision)
+					return { result: cachedCatalog.catalog };
 				const value = JSON.parse(content) as { catalog?: unknown; checkedAt?: unknown };
 				if (value.catalog === undefined) return { result: undefined };
 				if (typeof value.checkedAt !== "number" || !Number.isFinite(value.checkedAt)) {
 					throw new Error("models.dev 缓存缺少有效的更新时间");
 				}
 				const catalog = new ModelsDevCatalog(value.catalog, value.checkedAt);
-				cachedCatalog = { content, catalog };
+				if (revision) cachedCatalog = { path: this.path, revision, catalog };
 				return { result: catalog };
 			},
 			{ signal },

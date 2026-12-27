@@ -460,7 +460,7 @@ export class WebCompanionServer {
 		this.agentDir = agentDir;
 		this.onSessionChanged = onSessionChanged;
 		this.onClientCountChanged = onClientCountChanged;
-		this.committedEntryCount = session.sessionManager.getEntries().length;
+		this.committedEntryCount = session.sessionManager.getEntryCount();
 		const sessionPath = session.sessionFile;
 		this.committedTranscriptRevision = sessionPath && existsSync(sessionPath) ? statSync(sessionPath).size : 0;
 	}
@@ -675,7 +675,8 @@ export class WebCompanionServer {
 				if (!modelRef || !modelRef.provider.trim() || !modelRef.id.trim()) throw new Error("模型标识不能为空");
 				const model = this.session.modelRuntime.getModel(modelRef.provider, modelRef.id);
 				if (!model) throw new Error(`未找到模型：${modelRef.provider}/${modelRef.id}`);
-				await this.session.setModel(model, { persist: true });
+				if (modelRef.contextWindow !== undefined) this.session.setContextWindow(model, modelRef.contextWindow);
+				else await this.session.setModel(model, { persist: true });
 				await this.session.settingsManager.flush();
 				this.onSessionChanged?.();
 				return this.snapshot();
@@ -1018,11 +1019,10 @@ export class WebCompanionServer {
 	private broadcastCommittedEntries(): void {
 		const sessionPath = this.session.sessionFile;
 		if (!sessionPath || !existsSync(sessionPath)) return;
-		const entries = this.session.sessionManager.getEntries();
-		const committed = entries.slice(this.committedEntryCount);
+		const committed = this.session.sessionManager.getEntries(this.committedEntryCount);
 		if (committed.length === 0) return;
 		const stat = statSync(sessionPath);
-		this.committedEntryCount = entries.length;
+		this.committedEntryCount += committed.length;
 		const fromRevision = this.committedTranscriptRevision;
 		this.committedTranscriptRevision = stat.size;
 		this.broadcast({

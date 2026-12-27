@@ -188,6 +188,8 @@ export function useWorkbench() {
 	const updateState = useCallback((update: WorkbenchState | ((current: WorkbenchState) => WorkbenchState)) => {
 		const current = stateRef.current;
 		let next = typeof update === "function" ? update(current) : update;
+		if (next.newSessionDraft && (next.newSessionDraft.projectId !== next.currentProjectId || next.newSessionDraft.sessionId !== next.sessionId))
+			next = { ...next, newSessionDraft: undefined };
 		if (next.sessionId !== current.sessionId) {
 			cancelSessionReads();
 			if (selectionInFlightRef.current !== next.sessionId) selectionInFlightRef.current = undefined;
@@ -360,9 +362,14 @@ export function useWorkbench() {
 				do {
 					refreshState.rerun = false;
 					const workspaceRevision = stateRef.current.workspaceRevision;
+					const selectedBeforeRefresh = stateRef.current.sessionId;
 					const result = await webApi.projectSessions(projectId);
 					updateState((current) => {
 						if (current.workspaceRevision !== workspaceRevision) return current;
+						// A list started before creation must not erase the new session when it returns late.
+						if (current.currentProjectId === projectId && current.newSessionDraft?.sessionId &&
+							!result.sessions.some((item) => item.id === current.sessionId) &&
+							(selectedBeforeRefresh !== current.sessionId || !current.sessionReady)) return current;
 						const projects = mergeProjectSessions(current.projects, current.projects.map((project) =>
 							project.id === projectId
 								? { ...project, sessions: result.sessions, sessionsLoaded: true, sessionsError: undefined }
@@ -777,6 +784,7 @@ export function useWorkbench() {
 						models: result.models,
 						providers: result.providers,
 						imageModelProviders: result.imageModelProviders?.providers,
+						imageModelProfiles: result.imageModelProviders?.profiles,
 						hiddenModelProviders: resolveHiddenModelProviders(result.providers, result.providerVisibility),
 						modelSettingsLoading: false,
 					}));

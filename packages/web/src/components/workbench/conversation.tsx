@@ -4,7 +4,7 @@ import type { WorkbenchState } from "../../state/use-workbench";
 import { CompactionCard } from "./compaction-card";
 import { Composer, composerStateEqual } from "./composer";
 import { Conversation, ConversationContent, ConversationEmptyState } from "../ai-elements/conversation";
-import { ToolBatch, ToolActivityGroup, ToolActivityRow, toolBatchActivityPresentation, toolBatchSummaryLabel, type ToolBatchTool } from "../ai-elements/tool-batch";
+import { isSummaryActivity, ToolBatch, ToolActivityGroup, ToolActivityRow, toolBatchActivityPresentation, toolBatchSummaryLabel, type ToolBatchTool } from "../ai-elements/tool-batch";
 import {
 	appendLiveRenderItems,
 	buildConversationRenderItems,
@@ -261,6 +261,7 @@ function conversationRenderItemEqual(previous: ConversationListContent, next: Co
 	}
 	if (previous.kind === "work-process" && next.kind === "work-process") {
 		return (
+			previous.durationLabel === next.durationLabel &&
 			previous.items.length === next.items.length &&
 			previous.items.every((item, index) => {
 				const candidate = next.items[index];
@@ -751,7 +752,10 @@ function ConversationBody({
 	const listModel = useMemo(() => buildConversationListModel(renderItems, {
 		expandedAgentSteps, expandedWorkProcesses, expandedThinking, expandedToolBatches, retainedGroups,
 		toolPresentation: getToolStackPresentation,
-		toolActivityPresentation: (entry) => toolBatchActivityPresentation(entry.batches.flatMap((batch) => batch.tools)),
+		toolActivityPresentation: (entry) => {
+			const tools = entry.batches.flatMap((batch) => batch.tools);
+			return tools.every(isSummaryActivity) ? { kind: "summary", repeatedFileReads: false } : toolBatchActivityPresentation(tools);
+		},
 		gap: transcriptGap,
 	}), [expandedAgentSteps, expandedWorkProcesses, expandedThinking, expandedToolBatches, getToolStackPresentation, renderItems, retainedGroups, transcriptGap]);
 	syncGroups(listModel.nodes);

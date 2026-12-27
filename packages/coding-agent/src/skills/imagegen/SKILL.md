@@ -24,9 +24,8 @@ Use structured arguments instead of prompt keyword matching:
 - Normal new images, concepts, drafts, variations, style exploration: `model: "auto", profile: "standard"`.
 - Fast ideation or repeated rough iterations: `model: "auto", profile: "fast"`.
 - Precise edits, locked identity or product details, exact text/layout, complex compositing, highest fidelity: `model: "auto", profile: "precision"`.
-- If the user names Flare, Sunburst, GPT Image 1, or GPT Image 2, pass that exact model.
-- Treat the phrase “GPT Image 2.5” as a family request, not an API model ID. Choose Flare or Sunburst from the task semantics.
-- Never pass bare `gpt-image-2.5`.
+- If the user gives a specific model ID, pass it unchanged. The provider can expose new IDs without a tool update.
+- For a family name without a specific ID, select the automatic profile appropriate to the task.
 
 ## Tool usage
 
@@ -93,7 +92,7 @@ Inspect every result before finishing:
 - forbidden objects, logos, watermarks, and artifacts
 - suitability at the final display size
 
-Iterate with one targeted change at a time. Use Flare for ordinary revisions; switch an automatic task to precision when the revision depends on locked details rather than broad visual direction.
+Iterate with one targeted change at a time. Use the standard profile for ordinary revisions; switch an automatic task to precision when the revision depends on locked details rather than broad visual direction.
 
 ## Transparent backgrounds
 

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { Worker } from "node:worker_threads";
 
 export type ServiceEventFields = Record<string, string | number | boolean | undefined>;
 type ServiceComponent = "gateway" | "runtime" | "service";
@@ -12,10 +13,23 @@ type ServiceEvent = {
 	event: string;
 } & ServiceEventFields;
 
+export type ServiceLogMessage = { kind: "batch" | "close"; events: ServiceEvent[] };
+
 const SCHEMA_VERSION = 1;
 const FLUSH_INTERVAL_MS = 250;
 const BATCH_SIZE = 200;
 const MAX_PENDING = 5_000;
+const MAX_PENDING_BYTES = 8 * 1024 ** 2;
+const DIAGNOSTIC_BYTES = 224 * 1024 ** 2;
+
+function retainedBytes(event: ServiceEvent): number {
+	let bytes = 256;
+	for (const key of Object.keys(event)) {
+		const value = event[key];
+		bytes += key.length * 2 + (typeof value === "string" ? value.length * 2 : 8);
+	}
+	return bytes;
+}
 
 export function serviceEventLogPath(agentDir: string, profile?: string): string {
 	const normalized = profile?.replace(/[^A-Za-z0-9_.-]+/gu, "-").replace(/^-+|-+$/gu, "");
@@ -24,6 +38,11 @@ export function serviceEventLogPath(agentDir: string, profile?: string): string 
 
 export class ServiceEventLog {
 	private readonly pending: ServiceEvent[] = [];
+	private pendingBytes = 0;
+	private nextPrune = 0;
+	private writer?: Worker;
+	private inFlight: ServiceEvent[] = [];
+	private writerHealth?: ServiceEventFields;
 	private readonly processInstanceId = randomUUID();
 	private database?: DatabaseSync;
 	private insert?: ReturnType<DatabaseSync["prepare"]>;
@@ -44,17 +63,27 @@ export class ServiceEventLog {
 	}
 
 	record(event: ServiceEvent): void {
-		if (this.pending.length === MAX_PENDING) {
-			this.pending.shift();
+		if (this.disabled) return;
+		const bytes = retainedBytes(event);
+		if (bytes > MAX_PENDING_BYTES) {
+			this.dropped++;
+			return;
+		}
+		this.pending.push(event);
+		this.pendingBytes += bytes;
+		this.trimPending();
+		this.schedule();
+	}
+
+	private trimPending(): void {
+		while (this.pending.length > MAX_PENDING || this.pendingBytes > MAX_PENDING_BYTES) {
+			this.pendingBytes -= retainedBytes(this.pending.shift()!);
 			this.dropped++;
 			if (this.dropped === 1 || this.dropped % MAX_PENDING === 0)
 				process.stderr.write(
 					`${JSON.stringify({ component: "service-log", event: "sqlite_backlog", path: this.path, dropped: this.dropped })}\n`,
 				);
 		}
-		if (this.disabled) return;
-		this.pending.push(event);
-		this.schedule();
 	}
 
 	private schedule(): void {
@@ -62,11 +91,64 @@ export class ServiceEventLog {
 		this.timer = setTimeout(
 			() => {
 				this.timer = undefined;
-				this.flush();
+				if (this === currentLog) this.sendBatch();
+				else this.flush();
 			},
 			Math.max(FLUSH_INTERVAL_MS, this.retryAt - Date.now()),
 		);
 		this.timer.unref?.();
+	}
+
+	private sendBatch(): void {
+		if (this.inFlight.length || !this.pending.length || this.disabled) return;
+		if (!this.writer) {
+			try {
+				const worker = new Worker(
+					/\$bunfs|~BUN|%7EBUN/u.test(import.meta.url)
+						? "./src/bun/service-event-log-worker.mjs"
+						: new URL(
+								import.meta.url.endsWith(".ts")
+									? "./service-event-log-worker.ts"
+									: "./service-event-log-worker.js",
+								import.meta.url,
+							),
+					{ workerData: { path: this.path, profile: this.profile, version: this.version } },
+				);
+				this.writer = worker;
+				worker.on("message", (health: ServiceEventFields) => {
+					this.writerHealth = health;
+					this.retryAt = 0;
+					this.lastWriteError = undefined;
+					this.inFlight = [];
+					if (health.disabled) this.disabled = true;
+					if (this.writer === worker && this.pending.length) this.schedule();
+				});
+				worker.on("error", (error) => {
+					if (this.writer === worker) this.writerFailed(error);
+				});
+				worker.on("exit", (code) => {
+					if (this.writer === worker) this.writerFailed(new Error(`诊断日志写入线程已退出：${code}`));
+				});
+				worker.unref();
+			} catch (error) {
+				this.writerFailed(error);
+				return;
+			}
+		}
+		this.inFlight = this.pending.splice(0, BATCH_SIZE);
+		for (const event of this.inFlight) this.pendingBytes -= retainedBytes(event);
+		this.writer.postMessage({ kind: "batch", events: this.inFlight } satisfies ServiceLogMessage);
+	}
+
+	private writerFailed(error: unknown): void {
+		this.writer = undefined;
+		this.lastWriteError = error instanceof Error ? error.message : String(error);
+		this.retryAt = Date.now() + 5_000;
+		this.pending.unshift(...this.inFlight);
+		for (const event of this.inFlight) this.pendingBytes += retainedBytes(event);
+		this.inFlight = [];
+		this.trimPending();
+		if (this === currentLog) this.schedule();
 	}
 
 	private open(): void {
@@ -79,7 +161,7 @@ export class ServiceEventLog {
 				this.disabled = true;
 				throw new Error(`不支持的 Web 日志版本：${version}`);
 			}
-			db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL");
+			db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA journal_size_limit = 33554432");
 			if (version === 0) {
 				db.exec(`BEGIN IMMEDIATE;
 				CREATE TABLE IF NOT EXISTS events (
@@ -136,7 +218,27 @@ export class ServiceEventLog {
 		}
 	}
 
+	// Reuse free pages instead of running VACUUM or holding a write lock for a full purge.
+	private prune(db: DatabaseSync): void {
+		if (Date.now() < this.nextPrune) return;
+		const used = db
+			.prepare(
+				"SELECT (page_count - freelist_count) * page_size AS bytes FROM pragma_page_count, pragma_freelist_count, pragma_page_size",
+			)
+			.get() as { bytes: number };
+		if (used.bytes > DIAGNOSTIC_BYTES) {
+			db.exec("DELETE FROM events WHERE id IN (SELECT id FROM events ORDER BY id LIMIT 512)");
+			this.nextPrune = Date.now() + 250;
+		} else {
+			this.nextPrune = Date.now() + 10_000;
+		}
+	}
+
 	flush(): void {
+		if (this.writer) {
+			this.sendBatch();
+			return;
+		}
 		if (this.timer) {
 			clearTimeout(this.timer);
 			this.timer = undefined;
@@ -151,6 +253,7 @@ export class ServiceEventLog {
 			const batch = this.pending.slice(0, BATCH_SIZE);
 			this.database!.exec("BEGIN IMMEDIATE");
 			try {
+				this.prune(this.database!);
 				for (const event of batch) {
 					const stringField = (key: string): string | null => {
 						const value = event[key];
@@ -199,11 +302,15 @@ export class ServiceEventLog {
 			this.lastWriteAt = new Date().toISOString();
 			this.lastWriteError = undefined;
 			this.pending.splice(0, batch.length);
+			for (const event of batch) this.pendingBytes -= retainedBytes(event);
 			this.retryAt = 0;
 		} catch (error) {
 			this.lastWriteError = error instanceof Error ? error.message : String(error);
 			this.retryAt = Date.now() + 5_000;
-			if (this.disabled) this.pending.length = 0;
+			if (this.disabled) {
+				this.pending.length = 0;
+				this.pendingBytes = 0;
+			}
 			process.stderr.write(
 				`${JSON.stringify({ component: "service-log", event: "sqlite_write_failed", path: this.path, error: error instanceof Error ? error.message : String(error) })}\n`,
 			);
@@ -215,15 +322,26 @@ export class ServiceEventLog {
 		return {
 			path: this.path,
 			disabled: this.disabled,
-			pendingEvents: this.pending.length,
-			droppedEvents: this.dropped,
-			retryAt: this.retryAt || undefined,
-			lastWriteAt: this.lastWriteAt,
-			lastWriteError: this.lastWriteError,
+			...this.writerHealth,
+			pendingEvents: this.pending.length + this.inFlight.length + Number(this.writerHealth?.pendingEvents ?? 0),
+			droppedEvents: this.dropped + Number(this.writerHealth?.droppedEvents ?? 0),
+			retryAt: this.writerHealth?.retryAt ?? (this.retryAt || undefined),
+			lastWriteAt: this.writerHealth?.lastWriteAt ?? this.lastWriteAt,
+			lastWriteError: this.writerHealth?.lastWriteError ?? this.lastWriteError,
 		};
 	}
 
 	close(): void {
+		if (this.writer) {
+			if (this.timer) clearTimeout(this.timer);
+			this.timer = undefined;
+			// FIFO delivers the in-flight batch first. Keep the process alive through the final commit.
+			this.writer.ref();
+			this.writer.postMessage({ kind: "close", events: this.pending.splice(0) } satisfies ServiceLogMessage);
+			this.pendingBytes = 0;
+			this.writer = undefined;
+			return;
+		}
 		this.retryAt = 0;
 		while (this.pending.length > 0) {
 			const remaining = this.pending.length;
@@ -239,7 +357,8 @@ export class ServiceEventLog {
 }
 
 let currentLog: ServiceEventLog | undefined;
-process.once("exit", () => currentLog?.close());
+process.once("beforeExit", closeServiceEventLog);
+process.once("exit", closeServiceEventLog);
 
 export function configuredServiceEventLogPath(): string | undefined {
 	return currentLog?.path;
