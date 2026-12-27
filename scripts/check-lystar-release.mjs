@@ -10,7 +10,10 @@ const dependencyFields = ["dependencies", "devDependencies", "optionalDependenci
 const packages = findPackageDirectories()
 	.filter((directory) => directory !== "packages/coding-agent/install-lock")
 	.map((directory) => ({ directory, manifest: JSON.parse(readFileSync(join(directory, "package.json"), "utf8")) }));
-const versions = new Map(packages.map(({ manifest }) => [manifest.name, manifest.version]));
+// Only workspace packages can satisfy a version pin. Nested examples may use git or file references.
+const versions = new Map(packages
+	.filter(({ directory }) => Object.hasOwn(lock.packages, directory))
+	.map(({ manifest }) => [manifest.name, manifest.version]));
 const errors = [];
 
 if (!/^\d+\.\d+\.\d+-lystar\.\d+$/.test(version)) errors.push(`无效发行版本：${version}`);

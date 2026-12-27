@@ -101,6 +101,7 @@ function prepareVersion(previous, version, packages, upstream) {
 	const paths = new Set([
 		"package-lock.json",
 		"packages/ai/src/utils/version.ts",
+		"apps/roam/package.json",
 		"packages/coding-agent/npm-shrinkwrap.json",
 		"packages/coding-agent/install-lock/package.json",
 		"packages/coding-agent/install-lock/package-lock.json",
@@ -120,7 +121,9 @@ function prepareVersion(previous, version, packages, upstream) {
 		paths.add(path);
 		if (allowedVersions.has(data.version)) data.version = version;
 		if (data.piConfig) data.piConfig.productVersion = version;
-		writeFileSync(join(root, path), `${JSON.stringify(data, null, "\t")}\n`);
+		if (allowedVersions.has(data.version) || data.piConfig) {
+			writeFileSync(join(root, path), `${JSON.stringify(data, null, "\t")}\n`);
+		}
 		const lock = `${directory}/package-lock.json`;
 		if (existsSync(join(root, lock))) {
 			paths.add(lock);

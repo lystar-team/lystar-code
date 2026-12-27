@@ -5,8 +5,7 @@
  * exact internal dependency versions in all workspace packages, including private ones,
  * and in the apps next to the packages directory (`apps/*`), and gives the apps published in lockstep (Pi Roam) the
  * packages' version; the other apps are never published.
- * Only dependencies on published packages are rewritten: private packages, such as the
- * fixtures in Chord's examples, are referenced by path or git URL and must stay that way.
+ * LYStar Web workspaces also pin each other exactly. Nested private fixtures keep their path or git URL.
  */
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -39,6 +38,11 @@ const appPackages = existsSync(appRoot) ? readManifests(findPackageDirectories(a
 // packages/coding-agent/binaries/<platform>, which holds non-private copies of a package's manifest.
 const publishedPackages = readManifests(getPublicWorkspacePackages(packageRoot).map(({ directory }) => directory));
 const versionMap = new Map(publishedPackages.map((pkg) => [pkg.data.name, pkg.data.version]));
+for (const { data, path } of workspacePackages) {
+	if (dirname(dirname(path)) === packageRoot && data.name?.startsWith("@lystar/")) {
+		versionMap.set(data.name, data.version);
+	}
+}
 
 console.log("Current versions:");
 for (const pkg of [...publishedPackages].sort((a, b) => a.data.name.localeCompare(b.data.name))) {
