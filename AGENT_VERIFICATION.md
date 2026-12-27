@@ -1,6 +1,6 @@
 # LYStar Code 验证记录
 
-> 更新日期：2026-12-02
+> 更新日期：2026-12-27
 >
 > 本文件只记录当前 TypeScript TUI、Web Runtime、Web Runtime Protocol 和发行链路的验证。历史原生终端实验记录已移除，不作为当前实现证据。
 
@@ -9,7 +9,13 @@
 - 正式 CLI 入口是 `packages/coding-agent/src/main.ts`，使用 TypeScript Interactive TUI。
 - Web 客户端使用 `packages/web-protocol`、`packages/web-runtime`、Transcript 分页、Session lease、operation journal、content reference 和标准 `ui_request`/`ui_response`。
 - Unix 发行包包含 `lc`/`lystar` 可执行入口和 `web/` 静态资源；Windows 包包含 `lc.exe`、`lystar.cmd` 和承载 standalone TUI 的 `lystar-terminal.exe`。
-- 上游 Pi 基线为 `v1.12.0`（`145f6b3a1f9239e82e587ad60a17290227ae1b55`）；LYStar 产品版本事实源为 `packages/coding-agent/package.json` 的 `piConfig.productVersion`。当前产品版本为 `1.12.0-lystar.1`，上一正式 Tag 为 `v1.5.0-lystar.6`。
+- 上游 Pi 基线为 `v1.12.0`（`145f6b3a1f9239e82e587ad60a17290227ae1b55`）；LYStar 产品版本事实源为 `packages/coding-agent/package.json` 的 `piConfig.productVersion`。当前正式版本为 `1.12.0-lystar.1`，上一正式 Tag 为 `v1.5.0-lystar.6`。
+
+## 1.12.0-lystar.1 自动发布验证
+
+- 记录时间：2026-12-27T04:38:51.411Z。Annotated Tag `v1.12.0-lystar.1` 指向 `bc6f9e4846f61a81585529ac378f14f39f799353`；Release workflow `52056547618` 的全部 job 成功，公开 Release 不是 draft/prerelease。
+- 10 个公开资产清单、五平台 manifest 与 SHA 清单、三个安装器一致性校验通过；linux-x64 归档 SHA 和大小校验通过；linux-x64 来源证明通过。
+- 验证产物：`/home/yean/.cache/lc-ci.6VVCp2/temp/lystar-release-1.12.0-lystar.1-ALZ5fz`。
 
 ## 1.5.0-lystar.6 自动发布验证
 
