@@ -119,9 +119,10 @@ function prepareVersion(previous, version, packages, upstream) {
 		const data = readJson(path);
 		if (!data.private && !allowedVersions.has(data.version)) throw new Error(`${path} 的版本不属于本次发行基线：${data.version}`);
 		paths.add(path);
-		if (allowedVersions.has(data.version)) data.version = version;
+		const updateVersion = allowedVersions.has(data.version);
+		if (updateVersion) data.version = version;
 		if (data.piConfig) data.piConfig.productVersion = version;
-		if (allowedVersions.has(data.version) || data.piConfig) {
+		if (updateVersion || data.piConfig) {
 			writeFileSync(join(root, path), `${JSON.stringify(data, null, "\t")}\n`);
 		}
 		const lock = `${directory}/package-lock.json`;

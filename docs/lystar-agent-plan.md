@@ -2,7 +2,7 @@
 
 > 状态：开发基线。按本文连续实施，不设阶段审批。
 >
-> 当前上游基线：2026-12-27；Pi `v1.12.0`，commit `145f6b3a1f9239e82e587ad60a17290227ae1b55`；产品版本 `1.12.0-lystar.1`；Grok Build commit `6e386420825bd44ae648c63e7c8cba12fcec9401`。
+> 当前上游基线：2026-12-27；Pi `v1.12.0`，commit `145f6b3a1f9239e82e587ad60a17290227ae1b55`；产品版本 `1.12.0-lystar.2`；Grok Build commit `6e386420825bd44ae648c63e7c8cba12fcec9401`。
 
 ## 1. 产品定义
 
@@ -523,6 +523,7 @@ LYStar 不增加 MCP 配置文件、内置管理器或代理 Tool。TUI 负责�
 
 | LYStar | Pi 基线 | Pi commit | MCP Adapter | Session | Extension API |
 |---|---|---|---|---|---|
+| `1.12.0-lystar.2` | `1.12.0` | `145f6b3a1f...` | 见本版 CHANGELOG | 见本版 CHANGELOG | 见本版 CHANGELOG |
 | `1.12.0-lystar.1` | `1.12.0` | `145f6b3a1f...` | 见本版 CHANGELOG | 见本版 CHANGELOG | 见本版 CHANGELOG |
 | `1.5.0-lystar.6` | `1.5.0` | `f9a2636556...` | 见本版 CHANGELOG | 见本版 CHANGELOG | 见本版 CHANGELOG |
 | `1.5.0-lystar.5` | `1.5.0` | `f9a2636556...` | 见本版 CHANGELOG | 见本版 CHANGELOG | 见本版 CHANGELOG |
