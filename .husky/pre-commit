@@ -1,12 +1,12 @@
 #!/bin/sh
 
-# Get list of staged files before running check
-STAGED_FILES=$(git diff --cached --name-only)
+node scripts/check-lockfile-commit.mjs || exit 1
 
-node scripts/check-lockfile-commit.mjs
-if [ $? -ne 0 ]; then
-  exit 1
-fi
+# The check formats files in place. Which staged files it may stage again is noted before it runs, and they are staged
+# again before its result counts: a check failing elsewhere must not leave a formatted file staged whole looking partly
+# staged at the next try (scripts/pre-commit-stage.mjs says the rules). The staged text of a partly staged file is
+# checked with Biome directly, since the check sees only its working copy.
+node scripts/pre-commit-stage.mjs record || exit 1
 
 # 发行脚本已检查版本提交；纯文档提交只检查差异。
 if [ "$PI_RELEASE_CHECKED" = "1" ]; then

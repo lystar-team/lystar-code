@@ -1,8 +1,10 @@
 import { Box, Markdown, type MarkdownTheme, Spacer, Text } from "@earendil-works/pi-tui";
+import type { MarkdownTransformer } from "../../../core/extensions/types.ts";
 import type { CompactionSummaryMessage } from "../../../core/messages.ts";
 import { getMarkdownTheme, theme } from "../theme/theme.ts";
 import { uiGlyphs } from "../ui-glyphs.ts";
 import type { InteractiveCardAction } from "./interactive-card.ts";
+import { createMarkdownTransform } from "./markdown-transform.ts";
 import { renderCardWithDivider } from "./tool-card-layout.ts";
 
 /**
@@ -15,11 +17,24 @@ export class CompactionSummaryMessageComponent extends Box {
 	private markdownTheme: MarkdownTheme;
 	private lastRenderedLineCount = 0;
 	private renderVersion = 0;
+	private markdownTransformers: readonly MarkdownTransformer[];
+	private messageId?: string;
+	private timestamp?: string;
 
-	constructor(message: CompactionSummaryMessage, markdownTheme: MarkdownTheme = getMarkdownTheme(), outputPad = 1) {
+	constructor(
+		message: CompactionSummaryMessage,
+		markdownTheme: MarkdownTheme = getMarkdownTheme(),
+		outputPad = 1,
+		markdownTransformers: readonly MarkdownTransformer[] = [],
+		messageId?: string,
+		timestamp?: string,
+	) {
 		super(outputPad, 0, (text) => text);
 		this.message = message;
 		this.markdownTheme = markdownTheme;
+		this.markdownTransformers = markdownTransformers;
+		this.messageId = messageId;
+		this.timestamp = timestamp;
 		this.updateDisplay();
 	}
 
@@ -71,10 +86,24 @@ export class CompactionSummaryMessageComponent extends Box {
 			this.addChild(new Text(label, 0, 0));
 			this.addChild(new Spacer(1));
 			const header = `已将 ${tokenStr} Token 压缩为摘要\n\n`;
+			const transform = createMarkdownTransform(
+				"summary",
+				() => false,
+				this.markdownTransformers,
+				this.messageId,
+				this.timestamp,
+			);
 			this.addChild(
-				new Markdown(header + this.message.summary, 0, 0, this.markdownTheme, {
-					color: (text: string) => theme.fg("customMessageText", text),
-				}),
+				new Markdown(
+					this.message.summary,
+					0,
+					0,
+					this.markdownTheme,
+					{
+						color: (text: string) => theme.fg("customMessageText", text),
+					},
+					{ transform: (text, width) => header + transform(text, width) },
+				),
 			);
 		} else {
 			this.addChild(new Text(`${label}${theme.fg("muted", ` · ${tokenStr} Token`)}`, 0, 0));

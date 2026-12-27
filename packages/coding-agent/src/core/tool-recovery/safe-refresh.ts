@@ -1,6 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import { resolveReadPathAsync } from "../tools/path-utils.ts";
+import { findExisting, localEntry, readCandidates } from "../tools/path-utils.ts";
 
 const TOOL_NAME = /^[a-z][a-z0-9_-]{0,63}$/;
 const MAX_FILE_LINES = 200;
@@ -64,7 +64,8 @@ async function refreshBuiltinFileContext(context: ToolRecoverySafeRefreshContext
 
 	let resolvedPath: string;
 	try {
-		resolvedPath = await resolveReadPathAsync(pathValue, context.cwd);
+		const lookup = await findExisting(readCandidates(pathValue, context.cwd), localEntry);
+		resolvedPath = lookup.candidate.absolutePath;
 	} catch {
 		return undefined;
 	}

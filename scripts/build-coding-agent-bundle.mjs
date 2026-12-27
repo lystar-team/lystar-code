@@ -12,8 +12,12 @@ const codingAgentDir = join(repoRoot, "packages", "coding-agent");
 const aiDistDir = join(repoRoot, "packages", "ai", "dist");
 const codingAgentDistDir = join(codingAgentDir, "dist");
 const bundleDir = join(codingAgentDistDir, "bundle");
-const webRuntimeEntry = process.argv.includes("--with-web-runtime")
-	? join(repoRoot, "packages", "web-runtime", "dist", "cli.js")
+const webRuntimeDir = join(repoRoot, "packages", "web-runtime", "dist");
+const webRuntimeEntries = process.argv.includes("--with-web-runtime")
+	? {
+			"web-runtime": join(webRuntimeDir, "cli.js"),
+			"session-host-worker": join(webRuntimeDir, "session-host-worker.js"),
+		}
 	: undefined;
 const banner = {
 	js: 'import { createRequire as __piCreateRequire } from "node:module"; const require = __piCreateRequire(import.meta.url);',
@@ -150,7 +154,7 @@ for (const entry of [
 	join(codingAgentDistDir, "extensions", "codemode", "worker.js"),
 	join(aiDistDir, "api", "bedrock-converse-stream.js"),
 	join(aiDistDir, "auth", "oauth", "anthropic.js"),
-	...(webRuntimeEntry ? [webRuntimeEntry] : []),
+	...Object.values(webRuntimeEntries ?? {}),
 ]) {
 	if (!existsSync(entry)) {
 		throw new Error(`Bundle input is missing: ${relative(repoRoot, entry)}. Build the workspace packages first.`);
@@ -188,6 +192,7 @@ const lazyEntryPoints = {
 	anthropic: join(aiDistDir, "auth", "oauth", "anthropic.js"),
 	"bedrock-converse-stream": join(aiDistDir, "api", "bedrock-converse-stream.js"),
 	"github-copilot": join(aiDistDir, "auth", "oauth", "github-copilot.js"),
+	"google-ai-ultra": join(aiDistDir, "auth", "oauth", "google-ai-ultra.js"),
 	"image-resize-worker": join(codingAgentDistDir, "utils", "image-resize-worker.js"),
 	"kimi-coding": join(aiDistDir, "auth", "oauth", "kimi-coding.js"),
 	meta: join(aiDistDir, "auth", "oauth", "meta.js"),
@@ -249,12 +254,14 @@ if (dirname(configOutput) !== dirname(bedrockLoaderOutput)) {
 }
 
 // Runtime 单独打包，避免其顶层 await 进入 CLI 的同步加载图；复用相邻的懒加载模块和 Worker。
-const webRuntimeResult = webRuntimeEntry
+// Worker 通过相对 URL 启动，两个入口及共享块须与懒加载模块同目录。
+const webRuntimeResult = webRuntimeEntries
 	? await build({
 			...commonBuildOptions(),
-			entryPoints: { "web-runtime": webRuntimeEntry },
+			entryPoints: webRuntimeEntries,
 			outdir: dirname(configOutput),
-			splitting: false,
+			chunkNames: "runtime-[hash]",
+			splitting: true,
 		})
 	: undefined;
 const metafiles = [

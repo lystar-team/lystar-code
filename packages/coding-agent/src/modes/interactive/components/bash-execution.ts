@@ -23,6 +23,7 @@ export class BashExecutionComponent extends Container {
 	private exitCode: number | undefined;
 	private truncationResult?: TruncationResult;
 	private fullOutputPath?: string;
+	private fullOutputError?: string;
 	private expanded = false;
 	private contentBox: Box;
 	private lastRenderedLineCount = 0;
@@ -89,6 +90,7 @@ export class BashExecutionComponent extends Container {
 		cancelled: boolean,
 		truncationResult?: TruncationResult,
 		fullOutputPath?: string,
+		fullOutputError?: string,
 	): void {
 		this.exitCode = exitCode;
 		this.status = cancelled
@@ -98,6 +100,8 @@ export class BashExecutionComponent extends Container {
 				: "complete";
 		this.truncationResult = truncationResult;
 		this.fullOutputPath = fullOutputPath;
+		this.fullOutputError = fullOutputError;
+
 		this.updateDisplay();
 	}
 
@@ -146,6 +150,8 @@ export class BashExecutionComponent extends Container {
 				this.contentBox.addChild(
 					new Text(`\n${theme.fg("warning", `输出已截断，完整内容：${this.fullOutputPath}`)}`, 0, 0),
 				);
+			} else if (this.fullOutputError) {
+				this.contentBox.addChild(new Text(theme.fg("warning", `完整输出保存失败：${this.fullOutputError}`), 0, 0));
 			}
 		}
 	}

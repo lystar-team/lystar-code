@@ -96,7 +96,7 @@ export class SettingsList implements Component {
 		this.submenuComponent?.invalidate?.();
 	}
 
-	render(width: number): string[] {
+	render(width: number): readonly string[] {
 		// If submenu is active, render it instead
 		if (this.submenuComponent) {
 			return this.submenuComponent.render(width);
@@ -252,8 +252,11 @@ export class SettingsList implements Component {
 		} else if (kb.matches(data, "tui.select.cancel")) {
 			this.onCancel();
 		} else if (this.searchEnabled && this.searchInput) {
+			// Cursor keys leave the query as it is and must not move the selection.
+			const previousQuery = this.searchInput.getValue();
 			this.searchInput.handleInput(data);
-			this.applyFilter(this.searchInput.getValue());
+			const query = this.searchInput.getValue();
+			if (query !== previousQuery) this.applyFilter(query);
 		}
 	}
 
@@ -321,14 +324,12 @@ export class SettingsList implements Component {
 	}
 
 	private addHintLine(lines: string[], width: number): void {
+		const kb = getKeybindings();
+		const confirm = [...kb.getKeys("tui.select.confirm"), "space"].join("/");
+		const keysHint = `${confirm} 修改 · ${kb.getKeys("tui.select.cancel").join("/")} 取消`;
 		lines.push("");
 		lines.push(
-			truncateToWidth(
-				this.theme.hint(
-					this.searchEnabled ? "  输入文字搜索 · Enter/Space 修改 · Esc 取消" : "  Enter/Space 修改 · Esc 取消",
-				),
-				width,
-			),
+			truncateToWidth(this.theme.hint(this.searchEnabled ? `  输入文字搜索 · ${keysHint}` : `  ${keysHint}`), width),
 		);
 	}
 }

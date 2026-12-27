@@ -20,9 +20,9 @@ import { createInMemoryModelRegistry, getModelRuntime } from "./model-runtime-te
 
 describe("createAgentSession client identity", () => {
 	let tempDir: string;
+	let originalTelemetryEnv: string | undefined;
 	let cwd: string;
 	let agentDir: string;
-	let originalTelemetryEnv: string | undefined;
 
 	beforeEach(() => {
 		tempDir = join(tmpdir(), `pi-sdk-identity-test-${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -35,11 +35,8 @@ describe("createAgentSession client identity", () => {
 	});
 
 	afterEach(() => {
-		if (originalTelemetryEnv === undefined) {
-			delete process.env.PI_TELEMETRY;
-		} else {
-			process.env.PI_TELEMETRY = originalTelemetryEnv;
-		}
+		if (originalTelemetryEnv === undefined) delete process.env.PI_TELEMETRY;
+		else process.env.PI_TELEMETRY = originalTelemetryEnv;
 		if (tempDir && existsSync(tempDir)) {
 			rmSync(tempDir, { recursive: true, force: true });
 		}
@@ -92,9 +89,7 @@ describe("createAgentSession client identity", () => {
 		} = {},
 	): Promise<SimpleStreamOptions | undefined> {
 		const settingsManager = SettingsManager.create(cwd, agentDir);
-		if (options.telemetryEnabled === false) {
-			settingsManager.setEnableInstallTelemetry(false);
-		}
+		if (options.telemetryEnabled === false) settingsManager.setEnableInstallTelemetry(false);
 
 		const authStorage = AuthStorage.inMemory({
 			[model.provider]: { type: "api_key", key: "test-api-key" },
@@ -163,6 +158,21 @@ describe("createAgentSession client identity", () => {
 		const options = await captureOptions(createModel("openrouter", "https://openrouter.ai/api/v1"));
 
 		expect(options?.identity?.attribution).toBeNull();
+	});
+
+	it("omits installation attribution on NVIDIA and OpenCode requests", async () => {
+		const nvidiaModel = createModel("nvidia", "https://integrate.api.nvidia.com/v1");
+		const nvidiaOptions = await captureOptions(nvidiaModel);
+		expect(nvidiaOptions?.identity).toEqual({
+			userAgent: "detailed",
+			version: VERSION,
+			attribution: null,
+		});
+		expect(getAttributionHeaders(nvidiaModel, nvidiaOptions?.identity)).toEqual({});
+
+		const opencodeModel = createModel("opencode", "https://opencode.ai/zen/v1");
+		const opencodeOptions = await captureOptions(opencodeModel);
+		expect(getAttributionHeaders(opencodeModel, opencodeOptions?.identity)).toEqual({});
 	});
 
 	it("adds OpenCode session headers for custom OpenCode providers", async () => {

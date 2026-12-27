@@ -125,6 +125,7 @@ export interface AgentOptions {
 	onProviderStreamEvent?: SimpleStreamOptions["onProviderStreamEvent"];
 	beforeToolCall?: (context: BeforeToolCallContext, signal?: AbortSignal) => Promise<BeforeToolCallResult | undefined>;
 	afterToolCall?: (context: AfterToolCallContext, signal?: AbortSignal) => Promise<AfterToolCallResult | undefined>;
+	missingToolError?: AgentLoopConfig["missingToolError"];
 	finishTurn?: FinishTurn;
 	validateRequest?: (context: AgentContext, signal?: AbortSignal) => void | Promise<void>;
 	shouldStopAfterTurn?: (context: PrepareNextTurnContext, signal?: AbortSignal) => boolean | Promise<boolean>;
@@ -146,7 +147,8 @@ export interface AgentOptions {
 	toolRecoveryController?: ToolRecoveryController;
 	/**
 	 * How requests identify the app to providers, merged field by field over `DEFAULT_AGENT_IDENTITY`
-	 * (`{ attribution: PI_ATTRIBUTION }`). Pass `{ attribution: null }` to send no attribution headers.
+	 * (`{ attribution: PI_ATTRIBUTION, client: "pi-agent-core" }`). Pass `{ attribution: null }` to send no attribution
+	 * headers.
 	 */
 	identity?: ClientIdentity;
 }
@@ -227,6 +229,8 @@ export class Agent {
 		context: AfterToolCallContext,
 		signal?: AbortSignal,
 	) => Promise<AfterToolCallResult | undefined>;
+	/** The error text of a call naming a tool the agent does not have (`AgentLoopConfig.missingToolError`). */
+	public missingToolError?: AgentLoopConfig["missingToolError"];
 	public finishTurn?: FinishTurn;
 	public validateRequest?: (context: AgentContext, signal?: AbortSignal) => void | Promise<void>;
 	public shouldStopAfterTurn?: (context: PrepareNextTurnContext, signal?: AbortSignal) => boolean | Promise<boolean>;
@@ -267,6 +271,7 @@ export class Agent {
 		this.onProviderStreamEvent = runtimeOptions.onProviderStreamEvent;
 		this.beforeToolCall = runtimeOptions.beforeToolCall;
 		this.afterToolCall = runtimeOptions.afterToolCall;
+		this.missingToolError = runtimeOptions.missingToolError;
 		this.finishTurn = runtimeOptions.finishTurn;
 		this.validateRequest = runtimeOptions.validateRequest;
 		this.shouldStopAfterTurn = runtimeOptions.shouldStopAfterTurn;
@@ -528,6 +533,7 @@ export class Agent {
 			toolRecoveryController: this.toolRecoveryController,
 			beforeToolCall: this.beforeToolCall,
 			afterToolCall: this.afterToolCall,
+			missingToolError: this.missingToolError,
 			finishTurn:
 				this.finishTurn || this.shouldStopAfterTurn
 					? async (context, signal) => {

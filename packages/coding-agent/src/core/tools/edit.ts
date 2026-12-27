@@ -8,17 +8,17 @@ import { Value } from "typebox/value";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
 import { registerBuiltInRecoveryError } from "../tool-recovery/registry.ts";
 import {
+	accessErrorText,
 	applyEditsToContent,
 	type Edit,
 	type EditIssue,
 	EditMatchError,
-	generateDiffString,
-	generateUnifiedPatch,
+	generateEditDiff,
 	type TextEditResult,
 } from "./edit-diff.ts";
 import { createEditRecoveryEvidence, truncateEditEvidence } from "./edit-recovery.ts";
-import { getMutationQueueKey, withFileMutationQueue } from "./file-mutation-queue.ts";
-import { resolveToCwd } from "./path-utils.ts";
+import { getMutationQueueKey, withFileMutationQueues } from "./file-mutation-queue.ts";
+import { findFile, readCandidates, resolveToCwd } from "./path-utils.ts";
 import { type EditRenderState, editRenderers } from "./renderers/edit.ts";
 import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
 
@@ -246,108 +246,137 @@ export function createEditToolDefinition(
 					},
 				);
 			}
-			const path = input.path;
-			const absolutePath = resolveToCwd(path, ctx?.cwd || cwd);
+			let path = input.path;
+			const candidates = readCandidates(path, ctx?.cwd ?? cwd);
 			const startedAt = performance.now();
 			let rawContent = "";
 			let prepared: TextEditResult | undefined;
 			const writeOutcome: { state: "not_written" | "unknown" | "written" } = { state: "not_written" };
 			try {
-				return await withFileMutationQueue(absolutePath, async () => {
-					const throwIfAborted = (): void => {
-						if (signal?.aborted) throw new Error("Operation aborted");
-					};
-					throwIfAborted();
-					await ops.access(absolutePath);
-					throwIfAborted();
-					let original = await ops.readFile(absolutePath);
-					let revalidations = 0;
-					for (;;) {
-						rawContent = original.toString("utf8");
-						throwIfAborted();
-						prepared = applyEditsToContent(rawContent, input.edits, path);
-						const diffResult = generateDiffString(prepared.baseContent, prepared.newContent);
-						const patch = generateUnifiedPatch(path, prepared.baseContent, prepared.newContent);
-						const validationMs = performance.now() - startedAt;
-						const details: EditToolDetails = {
-							path,
-							...diffResult,
-							patch,
-							status: "validated",
-							operation: "edit",
-							writeState: "not_written",
-							sourceRevision: hashContent(original),
-							resultRevision: hashContent(prepared.finalContent),
-							applied: prepared.applied,
-							edits: prepared.edits,
-							validationMs,
+				return await withFileMutationQueues(
+					candidates.map((candidate) => candidate.absolutePath),
+					async () => {
+						const throwIfAborted = (): void => {
+							if (signal?.aborted) throw new Error("Operation aborted");
 						};
-						onUpdate?.({
-							content: [
-								{ type: "text", text: `已校验 ${input.edits.length} 项；待写入 ${prepared.applied} 项。` },
-							],
-							details,
-						});
 						throwIfAborted();
-						const writeStartedAt = performance.now();
-						const current = await ops.readFile(absolutePath);
+						const lookup = await findFile(
+							candidates,
+							(candidate) => ops.access(candidate),
+							options?.operations ? "custom" : "local",
+							signal,
+						);
 						throwIfAborted();
-						if (!current.equals(original)) {
-							// 外部写入者不一定遵守本工具的锁；只在最新原文上重新校验一次。
-							if (revalidations++ === 0) {
-								original = current;
-								continue;
-							}
-							throw new ToolExecutionError(
-								"WRITE_CONFLICT: File kept changing before write. No changes were written. Read the current target and retry the complete batch.",
-								{
-									code: "WRITE_CONFLICT",
-									category: "stale_state",
-									retryable: false,
-									details: { path, writeState: "not_written" },
-									fingerprintConstraint: { kind: "edit_content", revision: hashContent(current) },
-								},
+						const { absolutePath, spelling } = lookup.candidate;
+						path = spelling;
+						if (lookup.kind === "failed") {
+							const cause = lookup.error;
+							if (!cause || typeof cause !== "object" || !("code" in cause)) throw cause;
+							throw Object.assign(
+								new Error(`Could not edit file: ${path}. ${accessErrorText(cause)}.`, { cause }),
+								{ code: cause.code },
 							);
 						}
-						if (prepared.finalContent !== rawContent) {
-							// 取消不能释放仍在执行写入的锁；写入抛错时结果可能已经落盘。
-							writeOutcome.state = "unknown";
-							await ops.writeFile(absolutePath, prepared.finalContent);
-							writeOutcome.state = "written";
-							const verified = await ops.readFile(absolutePath);
-							if (verified.toString("utf8") !== prepared.finalContent) {
+						let original = await ops.readFile(absolutePath);
+						let revalidations = 0;
+						for (;;) {
+							rawContent = original.toString("utf8");
+							throwIfAborted();
+							prepared = applyEditsToContent(rawContent, input.edits, path);
+							const diffResult = generateEditDiff(
+								path,
+								prepared.baseContent,
+								prepared.newContent,
+								prepared.replacements,
+							);
+							let additions = 0;
+							let deletions = 0;
+							for (const line of diffResult.diff.split("\n")) {
+								if (line.startsWith("+")) additions++;
+								if (line.startsWith("-")) deletions++;
+							}
+							const validationMs = performance.now() - startedAt;
+							const details: EditToolDetails = {
+								path,
+								...diffResult,
+								additions,
+								deletions,
+								status: "validated",
+								operation: "edit",
+								writeState: "not_written",
+								sourceRevision: hashContent(original),
+								resultRevision: hashContent(prepared.finalContent),
+								applied: prepared.applied,
+								edits: prepared.edits,
+								validationMs,
+							};
+							onUpdate?.({
+								content: [
+									{ type: "text", text: `已校验 ${input.edits.length} 项；待写入 ${prepared.applied} 项。` },
+								],
+								details,
+							});
+							throwIfAborted();
+							const writeStartedAt = performance.now();
+							const current = await ops.readFile(absolutePath);
+							throwIfAborted();
+							if (!current.equals(original)) {
+								// 外部写入者不一定遵守本工具的锁；只在最新原文上重新校验一次。
+								if (revalidations++ === 0) {
+									original = current;
+									continue;
+								}
 								throw new ToolExecutionError(
-									"WRITE_VERIFICATION_FAILED: File contents did not match the completed write. Read the current file before retrying.",
+									"WRITE_CONFLICT: File kept changing before write. No changes were written. Read the current target and retry the complete batch.",
 									{
-										code: "WRITE_VERIFICATION_FAILED",
-										category: "execution",
+										code: "WRITE_CONFLICT",
+										category: "stale_state",
 										retryable: false,
-										details: { path, writeState: "written" },
+										details: { path, writeState: "not_written" },
+										fingerprintConstraint: { kind: "edit_content", revision: hashContent(current) },
 									},
 								);
 							}
-						}
-						throwIfAborted();
-						const unchanged = prepared.finalContent === rawContent;
-						return {
-							content: [
-								{
-									type: "text" as const,
-									text: unchanged
-										? `No changes needed for ${path}.`
-										: `Successfully edited ${path}: applied ${prepared.applied} replacement(s).`,
+							if (prepared.finalContent !== rawContent) {
+								// 取消不能释放仍在执行写入的锁；写入抛错时结果可能已经落盘。
+								writeOutcome.state = "unknown";
+								await ops.writeFile(absolutePath, prepared.finalContent);
+								writeOutcome.state = "written";
+								const verified = await ops.readFile(absolutePath);
+								if (verified.toString("utf8") !== prepared.finalContent) {
+									throw new ToolExecutionError(
+										"WRITE_VERIFICATION_FAILED: File contents did not match the completed write. Read the current file before retrying.",
+										{
+											code: "WRITE_VERIFICATION_FAILED",
+											category: "execution",
+											retryable: false,
+											details: { path, writeState: "written" },
+										},
+									);
+								}
+							}
+							throwIfAborted();
+							const unchanged = prepared.finalContent === rawContent;
+							return {
+								content: [
+									{
+										type: "text" as const,
+										text: unchanged
+											? `No changes needed for ${path}.`
+											: `Successfully edited ${path}: applied ${prepared.applied} replacement(s).`,
+									},
+								],
+								details: {
+									...details,
+									status: unchanged ? ("unchanged" as const) : ("written" as const),
+									writeState: unchanged ? ("not_written" as const) : ("written" as const),
+									writeMs: performance.now() - writeStartedAt,
+									durationMs: performance.now() - startedAt,
 								},
-							],
-							details: {
-								...details,
-								status: unchanged ? ("unchanged" as const) : ("written" as const),
-								writeState: unchanged ? ("not_written" as const) : ("written" as const),
-								writeMs: performance.now() - writeStartedAt,
-								durationMs: performance.now() - startedAt,
-							},
-						};
-					}
-				});
+							};
+						}
+					},
+				);
 			} catch (error) {
 				if (writeOutcome.state === "not_written" && error instanceof EditMatchError) {
 					throw matchFailure(error, path, rawContent, input.edits, performance.now() - startedAt);

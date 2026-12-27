@@ -19,6 +19,7 @@ export class UserMessageComponent extends Container {
 	private markdownTransformers: readonly MarkdownTransformer[];
 	private messageId?: string;
 	private timestamp?: string;
+	private zoneLines?: { source: readonly string[]; lines: string[]; railWidth: number; theme: typeof theme };
 
 	constructor(
 		text: string,
@@ -79,7 +80,10 @@ export class UserMessageComponent extends Container {
 
 	override render(width: number): string[] {
 		const railWidth = width >= 3 ? 2 : 0;
-		const lines = super.render(Math.max(1, width - railWidth));
+		const source = super.render(Math.max(1, width - railWidth));
+		if (this.zoneLines?.source === source && this.zoneLines.railWidth === railWidth && this.zoneLines.theme === theme)
+			return this.zoneLines.lines;
+		const lines = [...source];
 		if (lines.length === 0) {
 			return lines;
 		}
@@ -92,6 +96,7 @@ export class UserMessageComponent extends Container {
 		}
 		lines[0] = OSC133_ZONE_START + lines[0];
 		lines[lines.length - 1] = OSC133_ZONE_END + OSC133_ZONE_FINAL + lines[lines.length - 1];
+		this.zoneLines = { source, lines, railWidth, theme };
 		return lines;
 	}
 }

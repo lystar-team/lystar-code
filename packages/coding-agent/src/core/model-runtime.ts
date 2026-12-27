@@ -79,6 +79,7 @@ import {
 import { getAgentDir } from "../config.ts";
 import { operationSignal, raceWithAbortSignal } from "../utils/abort.ts";
 import { AuthStorage as DefaultAuthStorage, FileAuthStorageBackend } from "./auth-storage.ts";
+import { PI_GOOGLE_AI_ULTRA_CLIENT } from "./client-identity.ts";
 import {
 	isNativeSteeringUnavailable,
 	ModelConfig,
@@ -221,6 +222,8 @@ export class ModelRuntime implements Models {
 	private readonly providerAvailabilitySeq = new Map<string, number>();
 	private availabilityError: string | undefined;
 	private readonly credentialOperations = new Map<string, Promise<unknown>>();
+	/** Aborted by dispose(), so a replaced runtime starts no new OAuth refresh. */
+	private readonly lifetime = new AbortController();
 
 	private constructor(
 		credentials: RuntimeCredentials,
@@ -255,7 +258,10 @@ export class ModelRuntime implements Models {
 				? new FileModelsStore(options.modelsStorePath ?? join(dirname(modelsPath), "models-store.json"))
 				: new InMemoryCodingAgentModelsStore());
 		const builtinModelDataGeneratedAt = builtinProviderCatalog.getBuiltinModelDataGeneratedAt();
-		const providers = builtinProviderCatalog.builtinProviders().map((provider) => {
+		const providers = [
+			...builtinProviderCatalog.builtinProviders(),
+			builtinProviderCatalog.googleAiUltraProvider(PI_GOOGLE_AI_ULTRA_CLIENT),
+		].map((provider) => {
 			if (provider.id === "radius") return provider;
 			// OpenRouter narrows the catalog to the models, limits and prices of the user's key.
 			if (provider.id === "openrouter") {
@@ -426,6 +432,25 @@ export class ModelRuntime implements Models {
 		});
 	}
 
+	/**
+	 * Both models.json and a provider refresh can change the catalog before an availability
+	 * check runs. Cancellation does not roll those changes back.
+	 * Keep eligibility by provider and ID, not by model object: a removed ID disappears,
+	 * a retained ID uses its current definition, and a new ID waits for approval.
+	 * Unlike updateModelSnapshot(), this never infers eligibility from configured auth.
+	 */
+	private filteredCatalog(approved: readonly Model<Api>[]) {
+		const ids = new Map<string, Set<string>>();
+		for (const model of approved) {
+			const providerIds = ids.get(model.provider);
+			if (providerIds) providerIds.add(model.id);
+			else ids.set(model.provider, new Set([model.id]));
+		}
+		const all = this.models.getModels();
+		return { all, available: all.filter((model) => ids.get(model.provider)?.has(model.id)) };
+	}
+
+	/** A scoped check can change eligibility only for its own provider. */
 	private async refreshProviderAvailability(providerId: string, signal: AbortSignal): Promise<void> {
 		// Invalidate any full availability pass that started before this credential change.
 		++this.availabilityRefreshSeq;
@@ -452,16 +477,9 @@ export class ModelRuntime implements Models {
 			}
 			if (credential) storedProviders.add(providerId);
 			else storedProviders.delete(providerId);
-			const all = [...this.models.getModels()];
-			const availableById = new Map(
-				[...this.snapshot.available.filter((model) => model.provider !== providerId), ...available].map((model) => [
-					`${model.provider}\0${model.id}`,
-					model,
-				]),
-			);
+			const others = this.snapshot.available.filter((model) => model.provider !== providerId);
 			this.snapshot = {
-				all,
-				available: all.flatMap((model) => availableById.get(`${model.provider}\0${model.id}`) ?? []),
+				...this.filteredCatalog([...others, ...available]),
 				configuredProviders,
 				storedProviders,
 				auth: authByProvider,
@@ -666,8 +684,10 @@ export class ModelRuntime implements Models {
 		providerOrModel: string | AnyModel,
 		overrides: ModelRuntimeAuthOverrides = {},
 	): Promise<AuthResult | undefined> {
-		if (typeof providerOrModel === "string") return this.models.getAuth(providerOrModel, overrides);
-		const resolution = await this.models.getAuth(providerOrModel, overrides);
+		// Auth resolution refreshes an expiring OAuth token, so it stops with the runtime.
+		const resolutionOverrides = { ...overrides, signal: this.withLifetime(overrides.signal) };
+		if (typeof providerOrModel === "string") return this.models.getAuth(providerOrModel, resolutionOverrides);
+		const resolution = await this.models.getAuth(providerOrModel, resolutionOverrides);
 		if (!resolution) return undefined;
 		const configuredHeaders = resolveConfiguredModelHeaders(
 			providerOrModel,
@@ -720,7 +740,6 @@ export class ModelRuntime implements Models {
 			if (result.aborted) signal.throwIfAborted();
 			const refreshError = result.errors.get(providerId);
 			if (refreshError) throw refreshError;
-			this.updateModelSnapshot();
 			await this.refreshProviderAvailability(providerId, signal);
 		} catch (cause) {
 			throw new CredentialSynchronizationError(providerId, operation, credential, { cause });
@@ -748,13 +767,41 @@ export class ModelRuntime implements Models {
 		});
 	}
 
+	/**
+	 * Wait until credential writes already in progress finish, such as an OAuth refresh started by a
+	 * background catalog refresh. Call before the process exits so a rotated token is not lost.
+	 */
+	settleCredentialWrites(): Promise<void> {
+		return this.credentials.settled();
+	}
+
+	/**
+	 * Retire this runtime when a session replaces it: its catalog refreshes and auth resolution stop,
+	 * so it starts no new OAuth refresh. Resolves when credential writes in progress have finished. pi-ai
+	 * finishes and saves an OAuth refresh whose token request has started even when it is aborted, so
+	 * exiting after this does not lose a rotated refresh token (#11692).
+	 */
+	dispose(): Promise<void> {
+		this.lifetime.abort();
+		return this.credentials.settled();
+	}
+
+	private withLifetime(signal: AbortSignal | undefined): AbortSignal {
+		return signal ? AbortSignal.any([signal, this.lifetime.signal]) : this.lifetime.signal;
+	}
+
 	listCredentials(options?: AuthOperationOptions): Promise<readonly CredentialInfo[]> {
 		return this.credentials.list(options);
 	}
 
 	getProviderAuthStatus(providerId: string): AuthStatus {
 		if (this.credentials.hasRuntimeApiKey(providerId)) return { configured: true, source: "runtime" };
-		if (this.snapshot.storedProviders.has(providerId)) return { configured: true, source: "stored" };
+		// A stored credential owns the provider, so it is configured only when it resolves. A failing
+		// `!command` key leaves it unresolved, and requests fail with it (#12164). The source still says
+		// that a stored credential exists, so the UI can tell this apart from no credential at all.
+		if (this.snapshot.storedProviders.has(providerId)) {
+			return { configured: this.snapshot.configuredProviders.has(providerId), source: "stored" };
+		}
 		const configured = configuredRequestAuthStatus(
 			this.config.getProvider(providerId),
 			this.extensionProviders.get(providerId),
@@ -866,21 +913,27 @@ export class ModelRuntime implements Models {
 		if (isVirtualModel(model)) {
 			// Requests outside the agent loop are routed here. Callers sized them before routing, so
 			// cap the output budget to the routed model.
-			return lazyStream(model, async () => {
-				const route = await this.resolveModel(model, transcript.messages, {
-					reason: "direct",
-					thinkingLevel: options?.reasoning ?? "off",
-					signal: options?.signal,
-				});
-				const { maxTokens: limit } = route.model;
-				const maxTokens = options?.maxTokens && limit > 0 ? Math.min(options.maxTokens, limit) : options?.maxTokens;
-				const reasoning = route.thinkingLevel === "off" ? undefined : route.thinkingLevel;
-				// Caller credentials were resolved for the virtual model's provider. Another provider
-				// resolves its own, so they are not sent to the wrong vendor.
-				const { apiKey, headers, env, ...rest } = options ?? {};
-				const auth = route.model.provider === model.provider ? { apiKey, headers, env } : {};
-				return this.streamSimple(route.model, context, { ...rest, ...auth, maxTokens, reasoning });
-			});
+			return lazyStream(
+				model,
+				async () => {
+					const route = await this.resolveModel(model, transcript.messages, {
+						reason: "direct",
+						thinkingLevel: options?.reasoning ?? "off",
+						signal: options?.signal,
+					});
+					const { maxTokens: limit } = route.model;
+					const maxTokens =
+						options?.maxTokens && limit > 0 ? Math.min(options.maxTokens, limit) : options?.maxTokens;
+					const reasoning = route.thinkingLevel === "off" ? undefined : route.thinkingLevel;
+					// Caller credentials were resolved for the virtual model's provider. Another provider
+					// resolves its own, so they are not sent to the wrong vendor.
+					const { apiKey, headers, env, ...rest } = options ?? {};
+					const auth = route.model.provider === model.provider ? { apiKey, headers, env } : {};
+					return this.streamSimple(route.model, context, { ...rest, ...auth, maxTokens, reasoning });
+				},
+				undefined,
+				options?.signal,
+			);
 		}
 		return lazyStream(model, async () => {
 			assertChatModel(model);
@@ -898,14 +951,19 @@ export class ModelRuntime implements Models {
 		handle: DeferredHandle,
 		options?: ModelsDeferredFetchOptions,
 	): AssistantMessageEventStream {
-		return lazyStream(model, async () => {
-			assertChatModel(model);
-			const prepared = await this.prepareRequest(model, options);
-			if (!prepared.provider.fetchDeferred) {
-				throw new ModelsError("provider", `Provider ${model.provider} does not support deferred responses`);
-			}
-			return prepared.provider.fetchDeferred(prepared.model, handle, prepared.options as DeferredFetchOptions);
-		});
+		return lazyStream(
+			model,
+			async () => {
+				assertChatModel(model);
+				const prepared = await this.prepareRequest(model, options);
+				if (!prepared.provider.fetchDeferred) {
+					throw new ModelsError("provider", `Provider ${model.provider} does not support deferred responses`);
+				}
+				return prepared.provider.fetchDeferred(prepared.model, handle, prepared.options as DeferredFetchOptions);
+			},
+			undefined,
+			options?.signal,
+		);
 	}
 
 	async fetchDeferred(
@@ -1033,16 +1091,19 @@ export class ModelRuntime implements Models {
 	}
 
 	async refresh(options: ModelsRefreshOptions = {}): Promise<ModelsRefreshResult> {
+		// A catalog refresh resolves (and so refreshes) expired OAuth credentials; it stops with the runtime.
+		const signal = this.withLifetime(options.signal);
+		if (this.lifetime.signal.aborted) return { aborted: true, errors: new Map() };
 		this.config = await ModelConfig.load(this.modelsPath);
 		this.configureRadiusProviders();
 		if (options.providers) {
 			for (const providerId of new Set(options.providers)) this.recomposeProvider(providerId);
-			this.updateModelSnapshot();
 		} else {
 			this.rebuildProviders();
 		}
 		const refreshOptions = {
 			...options,
+			signal,
 			allowNetwork: options.allowNetwork ?? this.modelNetworkEnabled,
 		};
 		const metadataRefresh =
@@ -1066,25 +1127,27 @@ export class ModelRuntime implements Models {
 		}
 		this.updateModelSnapshot();
 		if (options.providers) {
+			this.snapshot = { ...this.snapshot, ...this.filteredCatalog(this.snapshot.available) };
 			await Promise.all(
 				[...new Set(options.providers)].map(async (providerId) => {
 					try {
-						await this.refreshProviderAvailability(providerId, operationSignal(options.signal));
+						await this.refreshProviderAvailability(providerId, signal);
 					} catch (error) {
-						if (!options.signal?.aborted) {
+						if (!signal.aborted) {
 							errors.set(providerId, error instanceof Error ? error : new Error(String(error)));
 						}
 					}
 				}),
 			);
 		} else {
+			this.updateModelSnapshot();
 			try {
-				await this.queueAvailabilityRefresh(options.signal);
+				await this.queueAvailabilityRefresh(signal);
 			} catch {
 				// Availability errors are recorded by the latest pass; refreshed models remain usable.
 			}
 		}
-		return { aborted: result.aborted || (options.signal?.aborted ?? false), errors };
+		return { aborted: result.aborted || signal.aborted, errors };
 	}
 
 	private markProvisionallyConfigured(

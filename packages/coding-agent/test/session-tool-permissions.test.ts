@@ -13,7 +13,7 @@ describe("协作工具权限", () => {
 		const root = mkdtempSync(join(tmpdir(), "lystar-collaboration-tools-"));
 		const agentDir = join(root, "agent");
 		mkdirSync(agentDir, { recursive: true });
-		const model = getModel("anthropic", "claude-sonnet-4-5")!;
+		const model = getModel("anthropic", "claude-sonnet-4-6")!;
 		const { session } = await createAgentSession({
 			cwd: root,
 			agentDir,

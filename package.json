@@ -7,7 +7,6 @@
 		"apps/*",
 		"packages/coding-agent/examples/extensions/with-deps",
 		"packages/coding-agent/examples/extensions/custom-provider-anthropic",
-		"packages/coding-agent/examples/extensions/custom-provider-gitlab-duo",
 		"packages/coding-agent/examples/extensions/gondolin"
 	],
 	"scripts": {
@@ -26,11 +25,13 @@
 		"check:release": "node scripts/check-lystar-release.mjs && npm run check:pinned-deps && npm run check:shrinkwrap && npm run check:install-lock:coding-agent",
 		"format": "biome check --write .",
 		"diagnose:web": "node scripts/diagnose-web-performance.mjs",
+		"check:all": "node scripts/check.mjs --all",
 		"check:browser-smoke": "node scripts/check-browser-smoke.mjs",
 		"check:pinned-deps": "node scripts/check-pinned-deps.mjs",
 		"check:runtime-deps": "node scripts/check-runtime-deps.mjs",
 		"check:package-install": "node scripts/check-package-install.mjs",
 		"check:shrinkwrap": "node scripts/generate-coding-agent-shrinkwrap.mjs --check",
+		"check:released-changelogs": "node scripts/check-released-changelogs.mjs",
 		"check:install-lock:coding-agent": "node scripts/generate-coding-agent-install-lock.mjs --check",
 		"check:ts-imports": "node scripts/check-ts-relative-imports.mjs",
 		"generate:schema": "npm --workspace @lystar/code-web-protocol run generate:schema",
@@ -51,23 +52,26 @@
 		"test:deterministic": "npm run test:scripts && npm run test --workspaces --if-present",
 		"test:scripts": "node --test scripts/*.test.mjs scripts/*.test.ts",
 		"test:mcp-conformance": "node packages/coding-agent/test/mcp-conformance/run.ts",
-		"version:patch": "npm version patch --workspaces --no-git-tag-version --no-workspaces-update && node scripts/sync-versions.js && npm install --package-lock-only --ignore-scripts",
-		"version:minor": "npm version minor --workspaces --no-git-tag-version --no-workspaces-update && node scripts/sync-versions.js && npm install --package-lock-only --ignore-scripts",
-		"version:major": "npm version major --workspaces --no-git-tag-version --no-workspaces-update && node scripts/sync-versions.js && npm install --package-lock-only --ignore-scripts",
-		"version:set": "npm version --workspaces --no-workspaces-update",
+		"version:patch": "npm version patch --workspace packages --no-git-tag-version --no-workspaces-update && node scripts/sync-versions.js && npm install --package-lock-only --ignore-scripts",
+		"version:minor": "npm version minor --workspace packages --no-git-tag-version --no-workspaces-update && node scripts/sync-versions.js && npm install --package-lock-only --ignore-scripts",
+		"version:major": "npm version major --workspace packages --no-git-tag-version --no-workspaces-update && node scripts/sync-versions.js && npm install --package-lock-only --ignore-scripts",
+		"version:set": "npm version --workspace packages --no-workspaces-update",
 		"prepublishOnly": "npm run clean && npm run build && npm run check",
 		"publish": "npm run prepublishOnly && node scripts/publish.mjs",
 		"publish:dry": "npm run prepublishOnly && node scripts/publish.mjs --dry-run",
 		"release:local": "node scripts/local-release.mjs",
 		"release:lystar": "node scripts/release-lystar.mjs",
 		"shrinkwrap:coding-agent": "node scripts/generate-coding-agent-shrinkwrap.mjs",
+		"release:roam:local": "node --disable-warning=ExperimentalWarning apps/roam/scripts/release-local.ts",
+		"pieces:roam:local": "node --disable-warning=ExperimentalWarning apps/roam/scripts/install-pieces.ts",
+		"pieces:roam:trial": "node --conditions=source --disable-warning=ExperimentalWarning apps/roam/scripts/install-trial.ts",
 		"pack:packages": "node scripts/pack-packages.mjs",
 		"install-lock:coding-agent": "node scripts/generate-coding-agent-install-lock.mjs",
 		"release:patch": "node scripts/release.mjs patch",
 		"release:minor": "node scripts/release.mjs minor",
 		"release:major": "node scripts/release.mjs major",
 		"release:fix-links": "node scripts/release-notes.mjs fix-github-releases",
-		"prepare": "husky"
+		"prepare": "node scripts/git-hooks.mjs"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "2.3.5",
@@ -75,11 +79,10 @@
 		"@types/node": "22.19.19",
 		"@typescript/native-preview": "7.0.0-dev.20260707.2",
 		"esbuild": "0.28.2",
-		"husky": "9.1.7",
 		"pnpm": "11.15.1",
 		"shx": "0.4.0",
 		"tsx": "4.22.1",
-		"typescript": "7.0.2",
+		"typescript": "7.1.1-rc",
 		"yaml": "2.9.0"
 	},
 	"engines": {
@@ -88,5 +91,14 @@
 	"version": "0.0.3",
 	"overrides": {
 		"protobufjs": "7.6.6"
+	},
+	"allowScripts": {
+		"canvas": false,
+		"cpu-features": false,
+		"esbuild": false,
+		"protobufjs": false,
+		"ssh2": false,
+		"workerd": false,
+		"fsevents": false
 	}
 }

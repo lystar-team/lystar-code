@@ -2,10 +2,10 @@ import { createHash } from "node:crypto";
 import { basename, dirname, isAbsolute, relative, resolve as resolvePath, sep } from "node:path";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { ToolExecutionError, type ToolRecoveryReplacementResult } from "@earendil-works/pi-agent-core";
-import type { Api, ImageContent, Model, ModelImageResizeOptions, TextContent } from "@earendil-works/pi-ai";
+import type { ImageContent, ModelImageResizeOptions, TextContent } from "@earendil-works/pi-ai";
 import { type Component, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { constants } from "fs";
-import { access as fsAccess, readdir as fsReaddir, readFile as fsReadFile } from "fs/promises";
+import { access as fsAccess, open as fsOpen, readdir as fsReaddir, readFile as fsReadFile } from "fs/promises";
 import { type Static, Type } from "typebox";
 import { getReadmePath } from "../../config.ts";
 import { getToolSummary, type ToolSummaryOptions } from "../../modes/interactive/components/tool-summary.ts";
@@ -14,11 +14,11 @@ import { uiGlyphs } from "../../modes/interactive/ui-glyphs.ts";
 import { processImage } from "../../utils/image-process.ts";
 import { detectSupportedImageMimeTypeFromFile } from "../../utils/mime.ts";
 import { formatPathRelativeToCwdOrAbsolute } from "../../utils/paths.ts";
-import { splitBom } from "../../utils/text.ts";
+
 import type { ExtensionContext, ToolDefinition, ToolRenderResultOptions } from "../extensions/types.ts";
 import { registerBuiltInRecoveryError } from "../tool-recovery/registry.ts";
 import { normalizeToLF } from "./edit-diff.ts";
-import { resolveReadPathAsync, resolveToCwd } from "./path-utils.ts";
+import { findFile, readCandidates, resolveToCwd } from "./path-utils.ts";
 import { getTextOutput, renderToolPath, replaceTabs, str } from "./render-utils.ts";
 import { readRenderers } from "./renderers/read.ts";
 import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
@@ -65,6 +65,11 @@ export type ReadToolOutput = Static<typeof readOutputSchema>;
 export interface ReadToolDetails {
 	truncation?: TruncationResult;
 	source?: ReadSourceDetails;
+	/**
+	 * Id of the model that was selected when the image was read, if it has no image input. Shown to the user only:
+	 * the model gets pi-ai's placeholder per request, so the stored result stays right after a model switch.
+	 */
+	imageUnsupportedByModel?: string;
 }
 
 interface CompactReadClassification {
@@ -81,20 +86,49 @@ const COMPACT_RESOURCE_FILE_NAMES = new Set(["AGENTS.override.md", "AGENTS.md", 
 export interface ReadOperations {
 	/** Read file contents as a Buffer */
 	readFile: (absolutePath: string) => Promise<Buffer>;
-	/** Check if file is readable (throw if not) */
+	/**
+	 * Check if file is readable (throw if not). Reject with an error whose `code` is `ENOENT` for a path that names
+	 * nothing: only then does the tool try the path's other spellings (Unicode spaces, macOS screenshot names).
+	 */
 	access: (absolutePath: string) => Promise<void>;
 	/** Read a bounded parent-directory listing for target-missing recovery. */
 	readDir?: (absolutePath: string) => Promise<string[]>;
 	/** Detect image MIME type, return null or undefined for non-images */
 	detectImageMimeType?: (absolutePath: string) => Promise<string | null | undefined>;
+	/**
+	 * Stream file contents in chunks. When present, text files are read through it and only the lines
+	 * that will be shown are kept in memory; otherwise readFile loads the whole file. Stop reading when
+	 * the signal aborts; the read tool also stops consuming the stream then.
+	 */
+	createReadStream?: (absolutePath: string, options: { signal?: AbortSignal }) => AsyncIterable<Uint8Array>;
 }
 
 const defaultReadOperations: ReadOperations = {
 	readFile: (path) => fsReadFile(path),
+	createReadStream: readLocalFileChunks,
 	access: (path) => fsAccess(path, constants.R_OK),
 	readDir: (path) => fsReaddir(path),
 	detectImageMimeType: detectSupportedImageMimeTypeFromFile,
 };
+
+/**
+ * Stream a local file the way fs.readFile reads it: a regular file up to its size when opened, so text
+ * appended during the read is not counted and a growing file still ends; a file reporting size 0 (such
+ * as /proc files) and other file types until EOF. Abort is left to the read tool, which stops consuming
+ * the stream when its signal aborts; leaving its loop closes the stream.
+ */
+async function* readLocalFileChunks(path: string): AsyncIterable<Uint8Array> {
+	const handle = await fsOpen(path, "r");
+	try {
+		const stats = await handle.stat();
+		const end = stats.isFile() && stats.size > 0 ? stats.size - 1 : undefined;
+		// No signal for the stream: one that aborts before the stream's iterator attaches makes the stream
+		// emit an 'error' no listener handles, which crashes the process (#11956).
+		yield* handle.createReadStream({ end, autoClose: false });
+	} finally {
+		await handle.close();
+	}
+}
 
 export interface ReadToolOptions {
 	/** Whether to auto-resize images. Default: true */
@@ -150,11 +184,102 @@ function toReadOutput(content: (TextContent | ImageContent)[]): ReadToolOutput {
 	return image ? { type: "image", data: image.data, mimeType: image.mimeType, note: text } : text;
 }
 
-function getNonVisionImageNote(model: Model<Api> | undefined): string | undefined {
-	if (!model || model.input.includes("image")) {
-		return undefined;
+/** The lines a read shows, with the file's line count; line counts follow `text.split("\n")`. */
+interface SelectedLines {
+	totalFileLines: number;
+	revision: string;
+	lines: string[];
+	selectedCount: number;
+	numberedBytes: number;
+	/** Bytes of the first selected line, for the notice when it alone exceeds the byte limit. */
+	firstLineBytes: number;
+}
+
+/** Keep only the display window, but hash every original byte for edit recovery. */
+async function selectLinesFromStream(
+	chunks: AsyncIterable<Uint8Array> | Uint8Array[],
+	startLine: number,
+	limit: number | undefined,
+	signal: AbortSignal | undefined,
+): Promise<SelectedLines> {
+	const endLine = limit === undefined ? Number.POSITIVE_INFINITY : startLine + limit;
+	const decoder = new TextDecoder();
+	const hash = createHash("sha256");
+	let pendingCR = false;
+	const storedLines: string[] = [];
+	let storedBytes = 0;
+	let storedPastCaps = false;
+	let line = 0;
+	let selectedLines = 0;
+	let numberedBytes = 0;
+	let firstLineBytes = 0;
+	// The selected line being read: its text, while it is stored, and its size.
+	let pieces: string[] | undefined = [];
+	let lineBytes = 0;
+
+	const appendToLine = (text: string, start: number, end: number) => {
+		if (!pieces) {
+			lineBytes += Buffer.byteLength(text.slice(start, end));
+			return;
+		}
+		const piece = text.slice(start, end);
+		// A line over the byte cap is never shown, and a first line over it is only measured: never store
+		// all of a 1 GB line.
+		if (lineBytes <= DEFAULT_MAX_BYTES) pieces.push(piece);
+		lineBytes += Buffer.byteLength(piece, "utf-8");
+	};
+	const finishLine = () => {
+		if (pieces) {
+			if (selectedLines === 0) firstLineBytes = lineBytes;
+			// Storing continues one line past the caps: truncateHead ignores a trailing empty line, so the
+			// line after the cap must be there for it to decide truncation as for the full text.
+			if (storedLines.length > DEFAULT_MAX_LINES || storedBytes > DEFAULT_MAX_BYTES) storedPastCaps = true;
+			const text = pieces.join("");
+			storedBytes += Buffer.byteLength(text, "utf-8") + (storedLines.length > 0 ? 1 : 0);
+			storedLines.push(text);
+		}
+		numberedBytes += lineBytes + String(line + 1).length + 2 + (selectedLines > 0 ? 1 : 0);
+		selectedLines++;
+
+		pieces = storedPastCaps ? undefined : [];
+		lineBytes = 0;
+	};
+	const select = (text: string) => {
+		let position = 0;
+
+		while (true) {
+			const selected = line >= startLine && line < endLine;
+
+			const newline = text.indexOf("\n", position);
+			const end = newline === -1 ? text.length : newline;
+			if (selected && end > position) appendToLine(text, position, end);
+			if (newline === -1) break;
+			if (selected) finishLine();
+			line++;
+			position = newline + 1;
+		}
+	};
+
+	for await (const chunk of chunks) {
+		// Leaving the loop closes the stream.
+		if (signal?.aborted) throw new Error("Operation aborted");
+		hash.update(chunk);
+		let text = decoder.decode(chunk, { stream: true });
+		if (!text) continue;
+		if (pendingCR) text = `\r${text}`;
+		pendingCR = text.endsWith("\r");
+		select(normalizeToLF(pendingCR ? text.slice(0, -1) : text));
 	}
-	return "[Current model does not support images. The image will be omitted from this request.]";
+	select(normalizeToLF((pendingCR ? "\r" : "") + decoder.decode()));
+	if (line >= startLine && line < endLine) finishLine();
+	return {
+		totalFileLines: line + 1,
+		selectedCount: selectedLines,
+		numberedBytes,
+		lines: storedLines,
+		firstLineBytes,
+		revision: hash.digest("hex"),
+	};
 }
 
 function toPosixPath(filePath: string): string {
@@ -326,6 +451,11 @@ function formatReadResult(
 	_cwd: string,
 	isError: boolean,
 ): ReadResultRenderValue {
+	const model = result.details?.imageUnsupportedByModel;
+	if (model && !isError) {
+		const warning = theme.fg("warning", `[${model} does not support images; it saw a placeholder instead]`);
+		return { text: `\n${warning}`, lines: ["", warning], widths: [0, visibleWidth(warning)] };
+	}
 	if (!options.expanded && !isError) {
 		return { text: "", lines: [], widths: [] };
 	}
@@ -482,15 +612,19 @@ export function createReadToolDefinition(
 
 					(async () => {
 						try {
-							const absolutePath = await resolveReadPathAsync(path, ctx?.cwd || cwd);
+							// Find the file and check it exists and is readable.
+							const lookup = await findFile(
+								readCandidates(path, ctx?.cwd || cwd),
+								(candidate) => ops.access(candidate),
+								options?.operations ? "custom" : "local",
+								signal,
+							);
 							if (aborted) return;
-							// Check if file exists and is readable.
-							await ops.access(absolutePath);
-							if (aborted) return;
+							if (lookup.kind === "failed") throw lookup.error;
+							const absolutePath = lookup.candidate.absolutePath;
 							const mimeType = ops.detectImageMimeType ? await ops.detectImageMimeType(absolutePath) : undefined;
 							let content: (TextContent | ImageContent)[];
 							let details: ReadToolDetails | undefined;
-							const nonVisionImageNote = getNonVisionImageNote(ctx?.model);
 							if (mimeType) {
 								// Read image as binary.
 								const buffer = await ops.readFile(absolutePath);
@@ -498,25 +632,23 @@ export function createReadToolDefinition(
 									autoResizeImages,
 									resizeOptions: ctx?.model?.inputLimits?.images?.resize ?? fallbackResizeOptions,
 								});
+								// Name the file: after several reads the model cannot otherwise tell which image is which.
+								const shown = lookup.candidate.spelling;
 								if (!processed.ok) {
-									let textNote = `Read image file [${mimeType}]\n${processed.message}`;
-									if (nonVisionImageNote) textNote += `\n${nonVisionImageNote}`;
+									const textNote = `Read image file ${shown} [${mimeType}]\n${processed.message}`;
 									content = [{ type: "text", text: textNote }];
 								} else {
-									let textNote = `Read image file [${processed.mimeType}]`;
+									let textNote = `Read image file ${shown} [${processed.mimeType}]`;
 									if (processed.hints.length > 0) textNote += `\n${processed.hints.join("\n")}`;
-									if (nonVisionImageNote) textNote += `\n${nonVisionImageNote}`;
 									content = [
 										{ type: "text", text: textNote },
 										{ type: "image", data: processed.data, mimeType: processed.mimeType },
 									];
+									if (ctx?.model && !ctx.model.input.includes("image")) {
+										details = { imageUnsupportedByModel: ctx.model.id };
+									}
 								}
 							} else {
-								// Read text content.
-								const buffer = await ops.readFile(absolutePath);
-								if (aborted) return;
-								const rawContent = buffer.toString("utf-8");
-								const allLines = normalizeToLF(splitBom(rawContent).text).split("\n");
 								const startLine = (offset ?? 1) - 1;
 								if (
 									!Number.isSafeInteger(startLine) ||
@@ -525,37 +657,46 @@ export function createReadToolDefinition(
 								) {
 									throw new Error("Read offset and limit must be positive integers.");
 								}
-								if (startLine >= allLines.length) {
-									throw new Error(`Offset ${offset} is beyond end of file (${allLines.length} lines total)`);
-								}
-								const selectedLines = allLines.slice(
-									startLine,
-									limit === undefined ? undefined : startLine + limit,
-								);
+								const chunks = ops.createReadStream
+									? ops.createReadStream(absolutePath, { signal })
+									: [await ops.readFile(absolutePath)];
+								const {
+									lines: selectedLines,
+									firstLineBytes,
+									totalFileLines,
+									revision,
+									selectedCount,
+									numberedBytes,
+								} = await selectLinesFromStream(chunks, startLine, limit, signal);
+								if (aborted) return;
+								if (startLine >= totalFileLines)
+									throw new Error(`Offset ${offset} is beyond end of file (${totalFileLines} lines total)`);
 								const numbered = selectedLines
 									.map((line, index) => `${startLine + index + 1}| ${line}`)
 									.join("\n");
 								// 给行范围标题和补读说明预留空间，只展示完整源行。
 								const truncation = truncateHead(numbered, { maxBytes: DEFAULT_MAX_BYTES - 512 });
+								truncation.totalLines = selectedCount;
+								truncation.totalBytes = numberedBytes;
 								let outputText: string;
 								if (truncation.firstLineExceedsLimit) {
-									const lineSize = formatSize(Buffer.byteLength(allLines[startLine], "utf8"));
+									const lineSize = formatSize(firstLineBytes);
 									outputText = `[Line ${startLine + 1} is ${lineSize}, exceeds the text output limit. Read a smaller text segment with a suitable tool before editing.]`;
 									details = { truncation };
 								} else {
 									const displayedLines = selectedLines.slice(0, truncation.outputLines);
 									const endLine = startLine + displayedLines.length;
-									outputText = `[lines ${startLine + 1}-${endLine} of ${allLines.length}]\n${displayedLines.map((line, index) => `${startLine + index + 1}| ${line}`).join("\n")}`;
-									if (endLine < allLines.length) {
-										const remaining = allLines.length - endLine;
+									outputText = `[lines ${startLine + 1}-${endLine} of ${totalFileLines}]\n${displayedLines.map((line, index) => `${startLine + index + 1}| ${line}`).join("\n")}`;
+									if (endLine < totalFileLines) {
+										const remaining = totalFileLines - endLine;
 										outputText += `\n\n[${remaining} more lines in file. Use offset=${endLine + 1} to continue.]`;
 									}
 									const source: ReadSourceDetails = {
 										absolutePath,
-										revision: sha256(buffer),
+										revision,
 										startLine: startLine + 1,
 										endLine,
-										totalLines: allLines.length,
+										totalLines: totalFileLines,
 										outputHash: sha256(outputText),
 									};
 									details = { ...(truncation.truncated ? { truncation } : {}), source };

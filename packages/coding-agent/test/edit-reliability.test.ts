@@ -8,7 +8,9 @@ import type { ExtensionContext } from "../src/core/extensions/types.ts";
 import { createEditTool, createEditToolDefinition } from "../src/core/tools/edit.ts";
 import { applyEditsToNormalizedContent, type Edit, type EditIssue } from "../src/core/tools/edit-diff.ts";
 
-type ApplyEdits = typeof applyEditsToNormalizedContent;
+type ApplyEdits = (
+	...args: Parameters<typeof applyEditsToNormalizedContent>
+) => Pick<ReturnType<typeof applyEditsToNormalizedContent>, "baseContent" | "newContent">;
 const implementations: Array<[string, ApplyEdits]> = [
 	["coding-agent", applyEditsToNormalizedContent],
 	["durable", applyDurableEdits],

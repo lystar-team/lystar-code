@@ -49,6 +49,8 @@ export class ToolExecutionComponent extends Container {
 	private contentTextRegion: MouseRegion;
 	private selfRenderContainer: Container;
 	private selfRenderHeight = 0;
+	// Self-rendered output for the content lines it was built from, so an unchanged tool returns the same array.
+	private selfLines?: { source: readonly string[]; lines: string[]; width: number; version: number };
 	private callRendererComponent?: Component;
 	private resultRendererComponent?: Component;
 	private rendererState: any = {};
@@ -401,6 +403,7 @@ export class ToolExecutionComponent extends Container {
 		if (this.argsPending) this.updateDisplay();
 		if (this.hideComponent) {
 			this.lastRenderedLineCount = 0;
+			this.selfLines = undefined;
 			return [];
 		}
 
@@ -409,9 +412,17 @@ export class ToolExecutionComponent extends Container {
 			this.selfRenderHeight = contentLines.length;
 			if (contentLines.length === 0 && this.imageComponents.length === 0) {
 				this.lastRenderedLineCount = 0;
+				this.selfLines = undefined;
 				return [];
 			}
 
+			if (
+				!this.imageComponents.length &&
+				this.selfLines?.source === contentLines &&
+				this.selfLines.width === width &&
+				this.selfLines.version === this.renderVersion
+			)
+				return this.selfLines.lines;
 			const lines: string[] = contentLines.length > 0 ? [...contentLines] : [];
 			for (let i = 0; i < this.imageComponents.length; i++) {
 				const spacer = this.imageSpacers[i];
@@ -425,10 +436,17 @@ export class ToolExecutionComponent extends Container {
 			}
 			const rendered = renderCardHover(this.renderExpansionIndicator(lines, width), width, this.hovered);
 			this.lastRenderedLineCount = rendered.length;
+			this.selfLines = this.imageComponents.length
+				? undefined
+				: { source: contentLines, lines: rendered, width, version: this.renderVersion };
 			return rendered;
 		}
 
-		const rendered = renderCardHover(this.renderExpansionIndicator(super.render(width), width), width, this.hovered);
+		const rendered = renderCardHover(
+			this.renderExpansionIndicator([...super.render(width)], width),
+			width,
+			this.hovered,
+		);
 		this.lastRenderedLineCount = rendered.length;
 		return rendered;
 	}

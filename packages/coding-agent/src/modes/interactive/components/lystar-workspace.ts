@@ -167,7 +167,7 @@ export class WorkspaceComposer implements Component {
 		this.options.editor.invalidate();
 	}
 
-	render(width: number): string[] {
+	render(width: number): readonly string[] {
 		const editorWidth = this.fullscreen ? Math.max(1, width - 2) : width;
 		if (!this.fullscreen || width < 4) return this.options.editor.render(editorWidth);
 		const structuredEditor = this.options.structuredEditor;
@@ -428,12 +428,12 @@ export class LystarWorkspace implements Component {
 	}
 
 	private getSearchComponentLines(component: Component, width: number, version: number | undefined): string[] {
-		if (version === undefined) return component.render(width);
+		if (version === undefined) return [...component.render(width)];
 
 		const cached = this.searchComponentCache.get(component);
 		if (cached && cached.width === width && cached.version === version) return cached.lines;
 
-		const lines = component.render(width);
+		const lines = [...component.render(width)];
 		this.searchComponentCache.set(component, { width, version, lines });
 		return lines;
 	}
@@ -754,11 +754,11 @@ export class LystarWorkspace implements Component {
 				if (cached && cached.width === width && cached.version === version) {
 					lines = cached.lines;
 				} else {
-					lines = component.render(width);
+					lines = [...component.render(width)];
 					this.blockCache.set(component, { width, version, lines });
 				}
 			} else {
-				lines = component.render(width);
+				lines = [...component.render(width)];
 			}
 			renderedThisPass.set(component, lines);
 			return lines;

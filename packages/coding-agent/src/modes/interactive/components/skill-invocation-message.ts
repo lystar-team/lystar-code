@@ -1,8 +1,10 @@
 import { Box, Markdown, type MarkdownTheme, Text } from "@earendil-works/pi-tui";
 import type { ParsedSkillBlock } from "../../../core/agent-session.ts";
+import type { MarkdownTransformer } from "../../../core/extensions/types.ts";
 import { getMarkdownTheme, theme } from "../theme/theme.ts";
 import { uiGlyphs } from "../ui-glyphs.ts";
 import type { InteractiveCardAction } from "./interactive-card.ts";
+import { createMarkdownTransform } from "./markdown-transform.ts";
 import { renderCardWithDivider } from "./tool-card-layout.ts";
 
 /**
@@ -15,11 +17,24 @@ export class SkillInvocationMessageComponent extends Box {
 	private skillBlock: ParsedSkillBlock;
 	private markdownTheme: MarkdownTheme;
 	private lastRenderedLineCount = 0;
+	private markdownTransformers: readonly MarkdownTransformer[];
+	private messageId?: string;
+	private timestamp?: string;
 
-	constructor(skillBlock: ParsedSkillBlock, markdownTheme: MarkdownTheme = getMarkdownTheme(), outputPad = 1) {
+	constructor(
+		skillBlock: ParsedSkillBlock,
+		markdownTheme: MarkdownTheme = getMarkdownTheme(),
+		outputPad = 1,
+		markdownTransformers: readonly MarkdownTransformer[] = [],
+		messageId?: string,
+		timestamp?: string,
+	) {
 		super(outputPad, 0, (text) => text);
 		this.skillBlock = skillBlock;
 		this.markdownTheme = markdownTheme;
+		this.markdownTransformers = markdownTransformers;
+		this.messageId = messageId;
+		this.timestamp = timestamp;
 		this.updateDisplay();
 	}
 
@@ -58,9 +73,24 @@ export class SkillInvocationMessageComponent extends Box {
 			const label = theme.bold(theme.fg("customMessageLabel", `${uiGlyphs.tool} Skill · ${this.skillBlock.name}`));
 			this.addChild(new Text(label, 0, 0));
 			this.addChild(
-				new Markdown(this.skillBlock.content, 0, 0, this.markdownTheme, {
-					color: (text: string) => theme.fg("customMessageText", text),
-				}),
+				new Markdown(
+					this.skillBlock.content,
+					0,
+					0,
+					this.markdownTheme,
+					{
+						color: (text: string) => theme.fg("customMessageText", text),
+					},
+					{
+						transform: createMarkdownTransform(
+							"custom",
+							() => false,
+							this.markdownTransformers,
+							this.messageId,
+							this.timestamp,
+						),
+					},
+				),
 			);
 		} else {
 			const line = theme.bold(theme.fg("customMessageLabel", `${uiGlyphs.tool} Skill · ${this.skillBlock.name}`));

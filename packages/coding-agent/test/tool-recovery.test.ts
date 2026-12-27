@@ -419,7 +419,7 @@ describe("Tool recovery observe ledger", () => {
 		const { session } = await createAgentSession({
 			cwd: root,
 			agentDir,
-			model: getModel("anthropic", "claude-sonnet-4-5")!,
+			model: getModel("anthropic", "claude-sonnet-4-6")!,
 			modelRuntime,
 			sessionManager,
 		});

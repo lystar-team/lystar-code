@@ -38,7 +38,21 @@ export function formatMissingSessionCwdError(issue: SessionCwdIssue): string {
 }
 
 export function formatMissingSessionCwdPrompt(issue: SessionCwdIssue): string {
-	return `会话文件中的工作目录不存在\n${issue.sessionCwd}\n\n是否在当前目录继续\n${issue.fallbackCwd}`;
+	return `会话工作目录不存在： ${issue.sessionCwd}`;
+}
+
+/** How to open a session whose stored cwd is missing: run it in the current cwd once, or fork it there. */
+export type MissingSessionCwdChoice = "continue" | "fork";
+
+/** Prompt options for a missing session cwd, naming the current cwd; `undefined` cancels. */
+export function getMissingSessionCwdOptions(
+	issue: SessionCwdIssue,
+): Array<{ label: string; value: MissingSessionCwdChoice | undefined }> {
+	return [
+		{ label: `在 ${issue.fallbackCwd} 继续（下次仍会询问）`, value: "continue" },
+		{ label: `在 ${issue.fallbackCwd} 创建分支（保留原会话）`, value: "fork" },
+		{ label: "取消", value: undefined },
+	];
 }
 
 export class MissingSessionCwdError extends Error {
